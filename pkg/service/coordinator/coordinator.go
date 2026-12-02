@@ -1616,37 +1616,11 @@ func (c *coordinator) emitMetrics(ctx context.Context) {
 	}
 
 	for loc, m := range workerLoads {
-		numAssignmentsByLocation.Set(
-			ctx,
-			float64(m.assignments),
-			slicex.CopyAppend(
-				core.QualifiedServiceTags(c.name),
-				core.LocationTag(loc))...,
-		)
-
-		numLoadByLocation.Set(
-			ctx,
-			float64(m.load),
-			slicex.CopyAppend(
-				core.QualifiedServiceTags(c.name),
-				core.LocationTag(loc))...,
-		)
-
-		numPlacementByLocation.Set(
-			ctx,
-			float64(m.placements),
-			slicex.CopyAppend(
-				core.QualifiedServiceTags(c.name),
-				core.LocationTag(loc))...,
-		)
-
-		numColocationByLocation.Set(
-			ctx,
-			float64(m.colocations),
-			slicex.CopyAppend(
-				core.QualifiedServiceTags(c.name),
-				core.LocationTag(loc))...,
-		)
+		tags := slicex.CopyAppend(core.QualifiedServiceTags(c.name), core.LocationTag(loc))
+		numAssignmentsByLocation.Set(ctx, float64(m.assignments), tags...)
+		numLoadByLocation.Set(ctx, float64(m.load), tags...)
+		numPlacementByLocation.Set(ctx, float64(m.placements), tags...)
+		numColocationByLocation.Set(ctx, float64(m.colocations), tags...)
 	}
 
 	for domain, counts := range assigned {
