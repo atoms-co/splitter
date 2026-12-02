@@ -1574,13 +1574,11 @@ func (c *coordinator) emitMetrics(ctx context.Context) {
 		assign := c.alloc.Assigned(worker.ID())
 		adj, _ := c.alloc.LoadByWorker(worker.ID())
 
-		var m *workerLoad
-		var ok bool
-		if m, ok = workerLoads[worker.Instance.Data.Instance().Location()]; !ok {
-			m = &workerLoad{}
-			workerLoads[worker.Instance.Data.Instance().Location()] = m
+		if _, ok := workerLoads[worker.Instance.Data.Instance().Location()]; !ok {
+			workerLoads[worker.Instance.Data.Instance().Location()] = &workerLoad{}
 		}
 
+		m := workerLoads[worker.Instance.Data.Instance().Location()]
 		m.assignments += len(assign.Active) + len(assign.Revoked)
 		m.load += adj.Load
 		m.placements += adj.Place
