@@ -75,19 +75,19 @@ var (
 		metrics.NewGauge("co.atoms/splitter/coordinator_shard_score", "Shard score", core.QualifiedShardKeys...),
 	)
 	numAssignmentsByLocation = metrics.NewTrackedGauge(
-		metrics.NewGauge("co.atoms/splitter/coordinator_assignments_by_location", "Assignment by location", slicex.CopyAppend(core.QualifiedServiceKeys, core.InstanceIDKey, core.LocationKey)...),
+		metrics.NewGauge("co.atoms/splitter/coordinator_assignments_by_location", "Assignment by location", slicex.CopyAppend(core.QualifiedServiceKeys, core.LocationKey)...),
 	)
 	numLoadByLocation = metrics.NewTrackedGauge(
-		metrics.NewGauge("co.atoms/splitter/coordinator_load_by_location", "Load by location", slicex.CopyAppend(core.QualifiedServiceKeys, core.InstanceIDKey, core.LocationKey)...),
+		metrics.NewGauge("co.atoms/splitter/coordinator_load_by_location", "Load by location", slicex.CopyAppend(core.QualifiedServiceKeys, core.LocationKey)...),
 	)
 	numLoadImbalanceByLocation = metrics.NewTrackedGauge(
 		metrics.NewGauge("co.atoms/splitter/coordinator_load_imbalance_by_location", "Regional load imbalance by location", slicex.CopyAppend(core.QualifiedServiceKeys, core.LocationKey)...),
 	)
 	numPlacementByLocation = metrics.NewTrackedGauge(
-		metrics.NewGauge("co.atoms/splitter/coordinator_placement_by_location", "Placement by location", slicex.CopyAppend(core.QualifiedServiceKeys, core.InstanceIDKey, core.LocationKey)...),
+		metrics.NewGauge("co.atoms/splitter/coordinator_placement_by_location", "Placement by location", slicex.CopyAppend(core.QualifiedServiceKeys, core.LocationKey)...),
 	)
 	numColocationByLocation = metrics.NewTrackedGauge(
-		metrics.NewGauge("co.atoms/splitter/coordinator_colocation_by_location", "Colocation by location", slicex.CopyAppend(core.QualifiedServiceKeys, core.InstanceIDKey, core.LocationKey)...),
+		metrics.NewGauge("co.atoms/splitter/coordinator_colocation_by_location", "Colocation by location", slicex.CopyAppend(core.QualifiedServiceKeys, core.LocationKey)...),
 	)
 	numActions       = metrics.NewCounter("co.atoms/splitter/coordinator_actions", "Coordinator actions", slicex.CopyAppend(core.QualifiedServiceKeys, core.ActionKey, core.ResultKey)...)
 	numExpired       = metrics.NewCounter("co.atoms/splitter/coordinator_expired_grants", "Coordinator expired grants", slicex.CopyAppend(core.QualifiedDomainKeys, core.ShardRegionKey)...)
@@ -1529,6 +1529,13 @@ func (c *coordinator) recordDeletedGrants(ctx context.Context, now time.Time, de
 	}
 }
 
+type workerLoad struct {
+	assignments int
+	load        allocation.Load
+	placements  allocation.Load
+	colocations allocation.Load
+}
+
 func (c *coordinator) emitMetrics(ctx context.Context) {
 	defer c.recordActionLatency(ctx, "metrics", time.Now())
 
@@ -1561,43 +1568,21 @@ func (c *coordinator) emitMetrics(ctx context.Context) {
 	numRegionWorkers := map[location.Region]int{}                        // Number of workers by region
 	regionLoad := map[location.Region]allocation.Load{}                  // Total load by region
 	workers := c.alloc.Workers()
+	workerLoads := map[location.Location]*workerLoad{}
+
 	for _, worker := range workers {
 		assign := c.alloc.Assigned(worker.ID())
-
-		numAssignmentsByLocation.Set(
-			ctx,
-			float64(len(assign.Active)+len(assign.Revoked)),
-			slicex.CopyAppend(
-				core.QualifiedServiceTags(c.name),
-				core.InstanceIDTag(worker.ID()),
-				core.LocationTag(worker.Instance.Data.Instance().Location()))...,
-		)
-
 		adj, _ := c.alloc.LoadByWorker(worker.ID())
-		numLoadByLocation.Set(
-			ctx,
-			float64(adj.Load),
-			slicex.CopyAppend(
-				core.QualifiedServiceTags(c.name),
-				core.InstanceIDTag(worker.ID()),
-				core.LocationTag(worker.Instance.Data.Instance().Location()))...,
-		)
-		numPlacementByLocation.Set(
-			ctx,
-			float64(adj.Place),
-			slicex.CopyAppend(
-				core.QualifiedServiceTags(c.name),
-				core.InstanceIDTag(worker.ID()),
-				core.LocationTag(worker.Instance.Data.Instance().Location()))...,
-		)
-		numColocationByLocation.Set(
-			ctx,
-			float64(adj.Colo),
-			slicex.CopyAppend(
-				core.QualifiedServiceTags(c.name),
-				core.InstanceIDTag(worker.ID()),
-				core.LocationTag(worker.Instance.Data.Instance().Location()))...,
-		)
+
+		if _, ok := workerLoads[worker.Instance.Data.Instance().Location()]; !ok {
+			workerLoads[worker.Instance.Data.Instance().Location()] = &workerLoad{}
+		}
+
+		m := workerLoads[worker.Instance.Data.Instance().Location()]
+		m.assignments += len(assign.Active) + len(assign.Revoked)
+		m.load += adj.Load
+		m.placements += adj.Place
+		m.colocations += adj.Colo
 
 		regionLoad[worker.Instance.Data.Instance().Location().Region] += adj.Load
 		numRegionWorkers[worker.Instance.Data.Instance().Location().Region] += 1
@@ -1629,6 +1614,15 @@ func (c *coordinator) emitMetrics(ctx context.Context) {
 			}
 		}
 	}
+
+	for loc, m := range workerLoads {
+		tags := slicex.CopyAppend(core.QualifiedServiceTags(c.name), core.LocationTag(loc))
+		numAssignmentsByLocation.Set(ctx, float64(m.assignments), tags...)
+		numLoadByLocation.Set(ctx, float64(m.load), tags...)
+		numPlacementByLocation.Set(ctx, float64(m.placements), tags...)
+		numColocationByLocation.Set(ctx, float64(m.colocations), tags...)
+	}
+
 	for domain, counts := range assigned {
 		for state, count := range counts {
 			numAssignments.Set(ctx, float64(count), slicex.CopyAppend(core.QualifiedDomainTags(domain), core.GrantStateTag(state))...)

@@ -24,7 +24,6 @@ const (
 	GrantStateKey   metrics.Key = "grant_state"
 	LeaseStateKey   metrics.Key = "lease_state"
 	MessageTypeKey  metrics.Key = "message_type"
-	InstanceIDKey   metrics.Key = "instance_id"
 	LocationKey     metrics.Key = "location"
 	ShardRegionKey  metrics.Key = "shard_region"
 	ShardKey        metrics.Key = "shard"
@@ -120,10 +119,6 @@ func LeaseStateTag(v string) metrics.Tag {
 
 func MessageTypeTag(v any) metrics.Tag {
 	return metrics.Tag{Key: MessageTypeKey, Value: fmt.Sprintf("%v", v)}
-}
-
-func InstanceIDTag(v location.InstanceID) metrics.Tag {
-	return metrics.Tag{Key: InstanceIDKey, Value: fmt.Sprintf("%v", v)}
 }
 
 func LocationTag(v location.Location) metrics.Tag {
