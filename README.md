@@ -25,7 +25,6 @@ Its primary focus is coordination for stateful sharded services.
 - [Sharding Model](./docs/sharding.md) describes motivation behind stateful services and
   explains Splitter's approach.
 - [Guide](./docs/guide.md) describes Splitter model and its features.
-- [Service status Raft group](./docs/status-raft.md) describes status storage and startup.
 - [Engineering blog post about Splitter](https://techblog.atoms.co/p/easy-as-pie-stateful-services-at)
 
 ## Getting Started
