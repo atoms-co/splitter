@@ -112,6 +112,7 @@ func (c *consumer) forwardRemote(ctx context.Context, consumerSession *session.S
 		err := grpcx.Connect(wctx, client.Connect, func(ctx context.Context, coordinatorIn <-chan *splitterprivatepb.ConnectMessage) (<-chan *splitterprivatepb.ConnectMessage, error) {
 			// Process incoming messages by either copying to the output buffer or sending to the session
 			go func() {
+				defer close(out)
 				for pb := range coordinatorIn {
 					if pb.GetSession() != nil {
 						coordinatorSession.Observe(ctx, session.WrapMessage(pb.GetSession()))
