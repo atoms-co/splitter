@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	gohclog "github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/raft"
 	boltdb "github.com/hashicorp/raft-boltdb/v2"
 	"github.com/spf13/cobra"
@@ -24,7 +25,9 @@ import (
 	"go.atoms.co/splitter/pkg/cluster"
 	"go.atoms.co/splitter/pkg/server"
 	"go.atoms.co/splitter/pkg/service/leader"
+	"go.atoms.co/splitter/pkg/service/status"
 	raftstorage "go.atoms.co/splitter/pkg/storage/raft"
+	statusstorage "go.atoms.co/splitter/pkg/storage/raft/status"
 	"go.atoms.co/splitter/pkg/util/hclog"
 )
 
@@ -36,6 +39,7 @@ func makeStartCommand() *cobra.Command {
 	}
 
 	dataPath := cmd.PersistentFlags().String("data_path", "/data", "Data path")
+	statusDataPath := cmd.PersistentFlags().String("status_data_path", "/status_data", "Status data path")
 	port := cmd.PersistentFlags().Int("port", 50051, "Grpc server port")
 	healthPort := cmd.PersistentFlags().Int("health_port", 8081, "Http port for health check traffic")
 	fastActivation := cmd.PersistentFlags().Bool("fast_activation", false, "Fast Leader/Coordinator activation for testing")
@@ -50,102 +54,49 @@ func makeStartCommand() *cobra.Command {
 	raftJoinPeers := cmd.PersistentFlags().StringSlice("raft_join_peers", []string{}, "Raft peers to join including self")
 	raftSnapshotThreshold := cmd.PersistentFlags().Uint64("raft_snapshot_threshold", raft.DefaultConfig().SnapshotThreshold, "Number of outstanding Raft logs required before taking a snapshot")
 
+	statusEnabled := cmd.PersistentFlags().Bool("status_raft_enabled", false, "Start the independent service status Raft group")
+	statusRaftPort := cmd.PersistentFlags().Int("status_raft_port", 1054, "Dedicated status raft TCP port")
+	statusRpcPort := cmd.PersistentFlags().Int("status_rpc_port", 1055, "Dedicated TCP port for status rpc")
+	statusSnapshotThreshold := cmd.PersistentFlags().Uint64("status_raft_snapshot_threshold", raft.DefaultConfig().SnapshotThreshold, "Status raft snapshot threshold")
+
 	cmd.Run = func(cmd *cobra.Command, args []string) {
 		ctx := context.Background()
+		quit := iox.NewAsyncCloser()
+		wctx, cancel := contextx.WithQuitCancel(ctx, quit.Closed())
+		defer cancel()
 
 		// (1) Initialize
 
 		metricsx.Init(ctx, "splitter")
-
 		go pprofx.Start(ctx)
-
-		loc := location.NewFromEnv()
-
-		baseDir := filepath.Join(*dataPath, *raftID)
-		if _, err := os.Stat(baseDir); os.IsNotExist(err) {
-			if err := os.Mkdir(baseDir, 0700); err != nil {
-				log.Fatalf(ctx, "Failed to make base raft path: %v", err)
-			}
-		}
-
-		// (2) Set up raft node
-
-		ldb, err := boltdb.NewBoltStore(filepath.Join(baseDir, "logs.dat"))
-		if err != nil {
-			log.Fatalf(ctx, "failed to create boltdb log store: %v", err)
-		}
-
-		logCache, err := raft.NewLogCache(64, ldb)
-		if err != nil {
-			log.Fatalf(ctx, "failed to create raft log cache: %v", err)
-		}
-
-		sdb, err := boltdb.NewBoltStore(filepath.Join(baseDir, "stable.dat"))
-		if err != nil {
-			log.Fatalf(ctx, "failed to create boltdb stable store: %v", err)
-		}
-
-		fss, err := raft.NewFileSnapshotStore(baseDir, 3, os.Stderr)
-		if err != nil {
-			log.Fatalf(ctx, "failed to create file snapshot store: %v", err)
-		}
-
-		bindAddr := fmt.Sprintf("0.0.0.0:%v", *raftPort)
-
-		tcpAddr, err := net.ResolveTCPAddr("tcp", *raftServer)
-		if err != nil {
-			log.Fatalf(ctx, "failed to resolve TCP addr: %v", err)
-		}
 
 		hclogger := hclog.New(ctx, "", log.SevDebug)
 
-		// MsgpackUseNewTimeFormat=true https://github.com/hashicorp/raft/releases/tag/v1.6.0. Needed since we run go-msgpack v1+
-		config := &raft.NetworkTransportConfig{MaxPool: 9, Timeout: 10 * time.Second, Logger: hclogger, MsgpackUseNewTimeFormat: true}
-		trans, err := raft.NewTCPTransportWithConfig(bindAddr, tcpAddr, config)
-		if err != nil {
-			log.Fatalf(ctx, "failed to setup raft tcp transport: %v", err)
-		}
-
-		raftConf := raft.DefaultConfig()
-		raftConf.LocalID = raft.ServerID(*raftID)
-		raftConf.Logger = hclogger
-		raftConf.SnapshotThreshold = *raftSnapshotThreshold
-
+		// (2) Start main raft group
+		// (2.1) Setup raft
 		fsm := raftstorage.NewFSM()
-
-		r, err := raft.NewRaft(raftConf, fsm, logCache, sdb, fss, trans)
+		r, c, d, err := setupRaft(fsm, *dataPath, *raftID, *raftServer, *raftPort, *splitterPort, *raftJoinPeers, *raftSnapshotThreshold, *raftFastBootstrap, hclogger, cluster.WithClusterGroup(cluster.MainRaftGroup))
 		if err != nil {
-			log.Fatalf(ctx, "Failed to initialize raft instance: %v", err)
+			log.Fatalf(ctx, "Failed to setup main raft: %v", err)
 		}
 
-		// (3) Initialize Server components and Server
-
+		// (2.2) Initialize main Server components and Server
+		loc := location.NewFromEnv()
 		storage := raftstorage.New(raft.ServerID(*raftID), r, fsm)
-
-		var opts []cluster.Option
-		if *raftFastBootstrap {
-			opts = append(opts, cluster.WithFastBootstrap())
-		}
-		c, directives := cluster.New(raft.ServerID(*raftID), raft.ServerAddress(*raftServer), r, ldb, sdb, trans, *raftJoinPeers, *splitterPort, opts...)
 
 		var lopts []leader.Option
 		if *fastActivation {
 			lopts = append(lopts, leader.WithFastActivation())
 		}
-		manager := leader.NewManager(directives, func(ctx context.Context) (iox.AsyncCloser, leader.Proxy) {
+		manager := leader.NewManager(d, func(ctx context.Context) (iox.AsyncCloser, leader.Proxy) {
 			ret := leader.New(ctx, loc, storage, lopts...)
 			return ret, ret
 		})
 
-		s := server.New(ctx, loc, *splitterServer, c, manager, server.WithFastActivation(*fastActivation))
+		s := server.New(wctx, loc, *splitterServer, c, manager, server.WithFastActivation(*fastActivation))
 
-		// (4) Start server and await termination
-
-		quit := iox.NewAsyncCloser()
-		wctx, cancel := contextx.WithQuitCancel(ctx, quit.Closed())
-
+		// (2.3) Start main server
 		var wg sync.WaitGroup
-
 		wg.Go(func() {
 			defer quit.Close()
 
@@ -174,6 +125,74 @@ func makeStartCommand() *cobra.Command {
 			}
 		})
 
+		// (3) Start status raft group if enabled
+		var statusServer *server.StatusServer
+		if *statusEnabled {
+			// (3.1) Setup raft
+			statusFSM := statusstorage.NewFSM()
+			statusRaftAddress, err := replacePort(*raftServer, *statusRaftPort)
+			if err != nil {
+				log.Fatalf(ctx, "Invalid status raft server: %v", err)
+			}
+
+			var peers []string
+			for _, peer := range *raftJoinPeers {
+				endpoint, err := replacePort(peer, *statusRpcPort)
+				if err != nil {
+					log.Fatalf(ctx, "Invalid status peer %v: %v", peer, err)
+				}
+				peers = append(peers, endpoint)
+			}
+
+			statusRaft, cluster, statusDirectives, err := setupRaft(statusFSM, *statusDataPath, *raftID, statusRaftAddress, *statusRaftPort, *statusRpcPort, peers, *statusSnapshotThreshold, *raftFastBootstrap, hclogger, cluster.WithClusterGroup(cluster.StatusRaftGroup))
+			if err != nil {
+				log.Fatalf(ctx, "Failed to setup status raft: %v", err)
+			}
+
+			statusStorage := statusstorage.NewStorage(raft.ServerID(*raftID), statusRaft, statusFSM)
+
+			// (3.2) Initialize status Server components and Server
+			statusManager := status.NewManager(statusDirectives, func(ctx context.Context) (iox.AsyncCloser, status.Proxy) {
+				ret := status.NewLeader(ctx, statusStorage)
+				return ret, ret
+			})
+
+			statusServer = server.NewStatusServer(loc, statusManager, cluster)
+
+			bindAddress := fmt.Sprintf("0.0.0.0:%d", *statusRpcPort)
+			listener, err := net.Listen("tcp", bindAddress)
+			if err != nil {
+				log.Fatalf(ctx, "Failed to open status port %d: %v", *statusRpcPort, err)
+			}
+
+			wg.Go(func() {
+				timer := time.NewTimer(10 * time.Second)
+				timer.Stop()
+				defer timer.Stop()
+
+				for {
+					if listener != nil {
+						log.Infof(ctx, "Serving internal status traffic on port %d", *statusRpcPort)
+						if err := statusServer.ServeInternal(wctx, listener); err != nil {
+							log.Errorf(ctx, "Status server exited: %v", err)
+						}
+					}
+
+					timer.Reset(10 * time.Second)
+					select {
+					case <-wctx.Done():
+						return
+					case <-timer.C:
+					}
+
+					listener, err = net.Listen("tcp", bindAddress)
+					if err != nil {
+						log.Errorf(ctx, "Failed to reopen status port %d: %v", *statusRpcPort, err)
+					}
+				}
+			})
+		}
+
 		go func() {
 			defer quit.Close()
 
@@ -195,10 +214,83 @@ func makeStartCommand() *cobra.Command {
 		})
 
 		s.Shutdown(ctx, 20*time.Second)
+		if statusServer != nil {
+			statusServer.Shutdown(ctx, 20*time.Second)
+		}
 		wg.Wait()
 
 		log.Infof(ctx, "Exited")
 	}
 
 	return cmd
+}
+
+func replacePort(address string, port int) (string, error) {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", err
+	}
+	return net.JoinHostPort(host, fmt.Sprint(port)), nil
+}
+
+func setupRaft(fsm raft.FSM, dataPath string, raftID string, serverAddress string, raftPort int, rpcPort int, peers []string, raftSnapshotThreshold uint64, raftFastBootstrap bool, logger gohclog.Logger, opts ...cluster.Option) (*raft.Raft, cluster.Cluster, <-chan leader.Directive, error) {
+	// (1) Initialize data dir
+	baseDir := filepath.Join(dataPath, raftID)
+	if _, err := os.Stat(baseDir); os.IsNotExist(err) {
+		if err := os.Mkdir(baseDir, 0700); err != nil {
+			return nil, nil, nil, fmt.Errorf("Failed to make base raft path: %v", err)
+		}
+	}
+
+	// (2) Set up raft node
+
+	ldb, err := boltdb.NewBoltStore(filepath.Join(baseDir, "logs.dat"))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to create boltdb log store: %v", err)
+	}
+
+	logCache, err := raft.NewLogCache(64, ldb)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to create raft log cache: %v", err)
+	}
+
+	sdb, err := boltdb.NewBoltStore(filepath.Join(baseDir, "stable.dat"))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to create boltdb stable store: %v", err)
+	}
+
+	fss, err := raft.NewFileSnapshotStore(baseDir, 3, os.Stderr)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to create file snapshot store: %v", err)
+	}
+
+	bindAddr := fmt.Sprintf("0.0.0.0:%v", raftPort)
+
+	tcpAddr, err := net.ResolveTCPAddr("tcp", serverAddress)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to resolve TCP addr: %v", err)
+	}
+
+	// MsgpackUseNewTimeFormat=true https://github.com/hashicorp/raft/releases/tag/v1.6.0. Needed since we run go-msgpack v1+
+	config := &raft.NetworkTransportConfig{MaxPool: 9, Timeout: 10 * time.Second, Logger: logger, MsgpackUseNewTimeFormat: true}
+	trans, err := raft.NewTCPTransportWithConfig(bindAddr, tcpAddr, config)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to setup raft tcp transport: %v", err)
+	}
+
+	raftConf := raft.DefaultConfig()
+	raftConf.LocalID = raft.ServerID(raftID)
+	raftConf.Logger = logger
+	raftConf.SnapshotThreshold = raftSnapshotThreshold
+
+	r, err := raft.NewRaft(raftConf, fsm, logCache, sdb, fss, trans)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to create raft instance: %v", err)
+	}
+
+	if raftFastBootstrap {
+		opts = append(opts, cluster.WithFastBootstrap())
+	}
+	c, directives := cluster.New(raft.ServerID(raftID), raft.ServerAddress(serverAddress), r, ldb, sdb, trans, peers, rpcPort, opts...)
+	return r, c, directives, nil
 }

@@ -35,10 +35,18 @@ const (
 )
 
 var (
-	numAppliedIndex = metrics.NewTrackedGauge(metrics.NewGauge("co.atoms/splitter/cluster/raft_applied_index", "RAFT last index applied to the FSM", core.RaftServerIdKey))
-	numLastIndex    = metrics.NewTrackedGauge(metrics.NewGauge("co.atoms/splitter/cluster/raft_last_index", "RAFT last index in stable storage", core.RaftServerIdKey))
-	numLastContact  = metrics.NewTrackedGauge(metrics.NewGauge("co.atoms/splitter/cluster/raft_last_contact", "RAFT time since last leader contact", core.RaftServerIdKey))
-	numState        = metrics.NewTrackedGauge(metrics.NewGauge("co.atoms/splitter/cluster/raft_state", "RAFT state iota", core.RaftServerIdKey))
+	numAppliedIndex = metrics.NewTrackedGauge(metrics.NewGauge("co.atoms/splitter/cluster/raft_applied_index", "RAFT last index applied to the FSM", core.RaftServerIdKey, core.RaftGroupKey))
+	numLastIndex    = metrics.NewTrackedGauge(metrics.NewGauge("co.atoms/splitter/cluster/raft_last_index", "RAFT last index in stable storage", core.RaftServerIdKey, core.RaftGroupKey))
+	numLastContact  = metrics.NewTrackedGauge(metrics.NewGauge("co.atoms/splitter/cluster/raft_last_contact", "RAFT time since last leader contact", core.RaftServerIdKey, core.RaftGroupKey))
+	numState        = metrics.NewTrackedGauge(metrics.NewGauge("co.atoms/splitter/cluster/raft_state", "RAFT state iota", core.RaftServerIdKey, core.RaftGroupKey))
+)
+
+type RaftGroup string
+
+const (
+	DefaultRaftGroup RaftGroup = "default"
+	MainRaftGroup    RaftGroup = "main"
+	StatusRaftGroup  RaftGroup = "status"
 )
 
 type Option func(*cluster)
@@ -46,6 +54,12 @@ type Option func(*cluster)
 func WithFastBootstrap() Option {
 	return func(cluster *cluster) {
 		cluster.fastBootstrap = true
+	}
+}
+
+func WithClusterGroup(group RaftGroup) Option {
+	return func(cluster *cluster) {
+		cluster.group = group
 	}
 }
 
@@ -74,6 +88,7 @@ type cluster struct {
 	observer *raft.Observer
 	leaderCh <-chan leader.Directive
 
+	group         RaftGroup
 	fastBootstrap bool
 	joiningNode   bool
 	drain         iox.AsyncCloser
@@ -97,6 +112,7 @@ func New(id raft.ServerID, addr raft.ServerAddress, r *raft.Raft, ldb, sdb *bolt
 		drain:       iox.NewAsyncCloser(),
 		inject:      make(chan func()),
 		notified:    make(map[raft.ServerID]raft.ServerAddress),
+		group:       DefaultRaftGroup,
 	}
 	for _, fn := range opts {
 		fn(c)
@@ -346,6 +362,9 @@ func (c *cluster) bootstrapCluster(ctx context.Context) {
 	notifyTicker := time.NewTicker(notifyInterval)
 	defer notifyTicker.Stop()
 
+	bootstrapDeadline := time.NewTimer(bootstrapTimeout)
+	defer bootstrapDeadline.Stop()
+
 	notifyCutoff := time.Now()
 	if !c.fastBootstrap {
 		notifyCutoff = notifyCutoff.Add(notifyInterval + randx.Duration(notifyInterval))
@@ -356,13 +375,24 @@ func (c *cluster) bootstrapCluster(ctx context.Context) {
 
 notifyLoop:
 	for !c.hasLeader() {
+		// Keep the control group's timeout relative to its last bootstrap event.
+		if c.group != StatusRaftGroup {
+			bootstrapDeadline.Reset(bootstrapTimeout)
+		}
 		select {
 		case <-notifyTicker.C:
 			// notify peers of raft address
 			c.notifyPeers(ctx, notifyCutoff)
+			c.recordMetrics(ctx)
 		case <-c.leaderCh:
 			break notifyLoop // stop notifying after leader is elected
-		case <-time.After(bootstrapTimeout):
+		case <-bootstrapDeadline.C:
+			if c.group == StatusRaftGroup {
+				log.Warnf(ctx, "Status bootstrap is still waiting for peers; retrying")
+				bootstrapDeadline.Reset(bootstrapTimeout)
+				continue
+			}
+			log.Errorf(ctx, "Failed to bootstrap cluster within %v, exiting", bootstrapTimeout)
 			if err := c.shutdownRaft(ctx); err != nil {
 				log.Errorf(ctx, "Failed to shutdown raft: %v", err)
 			}
@@ -445,14 +475,14 @@ func (c *cluster) process(ctx context.Context) {
 }
 
 func (c *cluster) recordMetrics(ctx context.Context) {
-	numAppliedIndex.Set(ctx, float64(c.raft.AppliedIndex()), core.RaftServerIdTag(c.id))
-	numLastIndex.Set(ctx, float64(c.raft.LastIndex()), core.RaftServerIdTag(c.id))
+	numAppliedIndex.Set(ctx, float64(c.raft.AppliedIndex()), core.RaftServerIdTag(c.id), metrics.Tag{Key: core.RaftGroupKey, Value: string(c.group)})
+	numLastIndex.Set(ctx, float64(c.raft.LastIndex()), core.RaftServerIdTag(c.id), metrics.Tag{Key: core.RaftGroupKey, Value: string(c.group)})
 	if c.raft.State() == raft.Follower {
-		numLastContact.Set(ctx, time.Since(c.raft.LastContact()).Seconds(), core.RaftServerIdTag(c.id))
+		numLastContact.Set(ctx, time.Since(c.raft.LastContact()).Seconds(), core.RaftServerIdTag(c.id), metrics.Tag{Key: core.RaftGroupKey, Value: string(c.group)})
 	} else {
-		numLastContact.Reset(ctx, core.RaftServerIdTag(c.id))
+		numLastContact.Reset(ctx, core.RaftServerIdTag(c.id), metrics.Tag{Key: core.RaftGroupKey, Value: string(c.group)})
 	}
-	numState.Set(ctx, float64(c.raft.State()), core.RaftServerIdTag(c.id))
+	numState.Set(ctx, float64(c.raft.State()), core.RaftServerIdTag(c.id), metrics.Tag{Key: core.RaftGroupKey, Value: string(c.group)})
 }
 
 func (c *cluster) shutdownRaft(ctx context.Context) error {
