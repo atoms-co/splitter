@@ -1,0 +1,12 @@
+syntax = "proto3";
+package atoms.splitter.private;
+import "atoms/splitter/private/state.proto";
+
+option go_package = "go.atoms.co/splitter/pb/private";
+
+// StatusSnapshot contains completed services and chunks applied before the snapshot
+// for writes that are still incomplete.
+message StatusSnapshot {
+  repeated ServiceStatus statuses = 1;
+  bytes chunks = 2;
+}

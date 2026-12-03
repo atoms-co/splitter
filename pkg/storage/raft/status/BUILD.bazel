@@ -1,0 +1,43 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "status",
+    srcs = [
+        "fsm.go",
+        "messages.go",
+        "metrics.go",
+        "storage.go",
+    ],
+    importpath = "go.atoms.co/splitter/pkg/storage/raft/status",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/core",
+        "//pkg/model",
+        "//proto/atoms/splitter/private:private_go_proto",
+        "@co_atoms_go_lib//encoding/protox",
+        "@co_atoms_go_lib//log",
+        "@co_atoms_go_lib//mapx",
+        "@co_atoms_go_lib//metrics",
+        "@co_atoms_go_slicex//:slicex",
+        "@com_github_hashicorp_go_raftchunking//:go-raftchunking",
+        "@com_github_hashicorp_raft//:raft",
+    ],
+)
+
+go_test(
+    name = "status_test",
+    srcs = [
+        "fsm_test.go",
+        "storage_test.go",
+    ],
+    embed = [":status"],
+    deps = [
+        "//pkg/core",
+        "//pkg/model",
+        "//proto/atoms/splitter/private:private_go_proto",
+        "@com_github_hashicorp_go_raftchunking//:go-raftchunking",
+        "@com_github_hashicorp_raft//:raft",
+        "@com_github_stretchr_testify//require",
+        "@org_golang_google_protobuf//proto",
+    ],
+)

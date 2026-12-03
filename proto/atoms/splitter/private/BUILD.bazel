@@ -12,6 +12,7 @@ proto_library(
         "operation.proto",
         "placement.proto",
         "state.proto",
+        "status.proto",
     ],
     strip_import_prefix = "/proto",
     visibility = ["//visibility:public"],
