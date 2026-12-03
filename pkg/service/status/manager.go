@@ -35,20 +35,26 @@ type Manager interface {
 	Proxy
 
 	Resolve(ctx context.Context) (pb.StatusLeaderServiceClient, error)
+	Drain(timeout time.Duration)
 }
 
 type ResolvingManager struct {
 	iox.AsyncCloser
+	halt  iox.AsyncCloser
+	drain iox.AsyncCloser
 
 	factory Factory
 	mu      sync.Mutex
 	local   Proxy
 	remote  pb.StatusLeaderServiceClient
-	halt    iox.AsyncCloser
 }
 
 func NewManager(in <-chan leader.Directive, factory Factory) *ResolvingManager {
-	m := &ResolvingManager{AsyncCloser: iox.NewAsyncCloser(), factory: factory}
+	m := &ResolvingManager{
+		AsyncCloser: iox.NewAsyncCloser(),
+		halt:        iox.NewAsyncCloser(),
+		drain:       iox.NewAsyncCloser(),
+		factory:     factory}
 	go m.process(in)
 	return m
 }
@@ -81,11 +87,17 @@ func (m *ResolvingManager) Write(ctx context.Context, value core.ServiceStatus) 
 	return model.ErrNotOwned
 }
 
+func (m *ResolvingManager) Drain(timeout time.Duration) {
+	m.drain.Close()
+	time.AfterFunc(timeout, m.Close)
+}
+
 func (m *ResolvingManager) process(in <-chan leader.Directive) {
 	defer m.Close()
 	defer m.reset()
 	ctx := context.Background()
 
+steady:
 	for {
 		select {
 		case directive, ok := <-in:
@@ -93,6 +105,8 @@ func (m *ResolvingManager) process(in <-chan leader.Directive) {
 				return
 			}
 			halt := m.reset()
+
+			// On leader change, async create or establish connection to leader.
 
 			switch directive.Type {
 			case leader.Lead:
@@ -109,9 +123,13 @@ func (m *ResolvingManager) process(in <-chan leader.Directive) {
 			default:
 				log.Errorf(ctx, "Invalid status leadership directive: %v", directive)
 			}
+		case <-m.drain.Closed():
+			break steady
 		case <-m.Closed():
 			return
 		}
+
+		log.Infof(ctx, "Status leader manager draining")
 	}
 }
 
@@ -131,7 +149,7 @@ func (m *ResolvingManager) lead(ctx context.Context, halt iox.AsyncCloser) {
 		m.local = proxy
 		m.mu.Unlock()
 
-		// (2) Wait for termination. I may be self-initiated, which is unexpected.
+		// (2) Wait for termination. It may be self-initiated, which is unexpected.
 		// In that case, it is re-created.
 
 		<-l.Closed()
