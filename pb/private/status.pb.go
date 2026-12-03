@@ -7,6 +7,8 @@
 package private
 
 import (
+	pb1 "go.atoms.co/lib/net/session/go/session/pb"
+	pb "go.atoms.co/splitter/pb"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -73,14 +75,188 @@ func (x *StatusSnapshot) GetChunks() []byte {
 	return nil
 }
 
+type StatusMessage struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Msg:
+	//
+	//	*StatusMessage_Status
+	//	*StatusMessage_Register
+	Msg           isStatusMessage_Msg `protobuf_oneof:"msg"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StatusMessage) Reset() {
+	*x = StatusMessage{}
+	mi := &file_atoms_splitter_private_status_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StatusMessage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StatusMessage) ProtoMessage() {}
+
+func (x *StatusMessage) ProtoReflect() protoreflect.Message {
+	mi := &file_atoms_splitter_private_status_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StatusMessage.ProtoReflect.Descriptor instead.
+func (*StatusMessage) Descriptor() ([]byte, []int) {
+	return file_atoms_splitter_private_status_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *StatusMessage) GetMsg() isStatusMessage_Msg {
+	if x != nil {
+		return x.Msg
+	}
+	return nil
+}
+
+func (x *StatusMessage) GetStatus() *ServiceStatus {
+	if x != nil {
+		if x, ok := x.Msg.(*StatusMessage_Status); ok {
+			return x.Status
+		}
+	}
+	return nil
+}
+
+func (x *StatusMessage) GetRegister() *pb.QualifiedServiceName {
+	if x != nil {
+		if x, ok := x.Msg.(*StatusMessage_Register); ok {
+			return x.Register
+		}
+	}
+	return nil
+}
+
+type isStatusMessage_Msg interface {
+	isStatusMessage_Msg()
+}
+
+type StatusMessage_Status struct {
+	Status *ServiceStatus `protobuf:"bytes,1,opt,name=status,proto3,oneof"`
+}
+
+type StatusMessage_Register struct {
+	Register *pb.QualifiedServiceName `protobuf:"bytes,2,opt,name=register,proto3,oneof"`
+}
+
+func (*StatusMessage_Status) isStatusMessage_Msg() {}
+
+func (*StatusMessage_Register) isStatusMessage_Msg() {}
+
+type StatusJoinMessage struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Msg:
+	//
+	//	*StatusJoinMessage_Session
+	//	*StatusJoinMessage_Status
+	Msg           isStatusJoinMessage_Msg `protobuf_oneof:"msg"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StatusJoinMessage) Reset() {
+	*x = StatusJoinMessage{}
+	mi := &file_atoms_splitter_private_status_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StatusJoinMessage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StatusJoinMessage) ProtoMessage() {}
+
+func (x *StatusJoinMessage) ProtoReflect() protoreflect.Message {
+	mi := &file_atoms_splitter_private_status_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StatusJoinMessage.ProtoReflect.Descriptor instead.
+func (*StatusJoinMessage) Descriptor() ([]byte, []int) {
+	return file_atoms_splitter_private_status_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *StatusJoinMessage) GetMsg() isStatusJoinMessage_Msg {
+	if x != nil {
+		return x.Msg
+	}
+	return nil
+}
+
+func (x *StatusJoinMessage) GetSession() *pb1.Message {
+	if x != nil {
+		if x, ok := x.Msg.(*StatusJoinMessage_Session); ok {
+			return x.Session
+		}
+	}
+	return nil
+}
+
+func (x *StatusJoinMessage) GetStatus() *StatusMessage {
+	if x != nil {
+		if x, ok := x.Msg.(*StatusJoinMessage_Status); ok {
+			return x.Status
+		}
+	}
+	return nil
+}
+
+type isStatusJoinMessage_Msg interface {
+	isStatusJoinMessage_Msg()
+}
+
+type StatusJoinMessage_Session struct {
+	Session *pb1.Message `protobuf:"bytes,1,opt,name=session,proto3,oneof"`
+}
+
+type StatusJoinMessage_Status struct {
+	Status *StatusMessage `protobuf:"bytes,2,opt,name=status,proto3,oneof"`
+}
+
+func (*StatusJoinMessage_Session) isStatusJoinMessage_Msg() {}
+
+func (*StatusJoinMessage_Status) isStatusJoinMessage_Msg() {}
+
 var File_atoms_splitter_private_status_proto protoreflect.FileDescriptor
 
 const file_atoms_splitter_private_status_proto_rawDesc = "" +
 	"\n" +
-	"#atoms/splitter/private/status.proto\x12\x16atoms.splitter.private\x1a\"atoms/splitter/private/state.proto\"k\n" +
+	"#atoms/splitter/private/status.proto\x12\x16atoms.splitter.private\x1a#atoms/lib/net/session/session.proto\x1a\x1aatoms/splitter/model.proto\x1a\"atoms/splitter/private/state.proto\"k\n" +
 	"\x0eStatusSnapshot\x12A\n" +
 	"\bstatuses\x18\x01 \x03(\v2%.atoms.splitter.private.ServiceStatusR\bstatuses\x12\x16\n" +
-	"\x06chunks\x18\x02 \x01(\fR\x06chunksB!Z\x1fgo.atoms.co/splitter/pb/privateb\x06proto3"
+	"\x06chunks\x18\x02 \x01(\fR\x06chunks\"\x9b\x01\n" +
+	"\rStatusMessage\x12?\n" +
+	"\x06status\x18\x01 \x01(\v2%.atoms.splitter.private.ServiceStatusH\x00R\x06status\x12B\n" +
+	"\bregister\x18\x02 \x01(\v2$.atoms.splitter.QualifiedServiceNameH\x00R\bregisterB\x05\n" +
+	"\x03msg\"\x97\x01\n" +
+	"\x11StatusJoinMessage\x12:\n" +
+	"\asession\x18\x01 \x01(\v2\x1e.atoms.lib.net.session.MessageH\x00R\asession\x12?\n" +
+	"\x06status\x18\x02 \x01(\v2%.atoms.splitter.private.StatusMessageH\x00R\x06statusB\x05\n" +
+	"\x03msg2w\n" +
+	"\x13StatusLeaderService\x12`\n" +
+	"\x04Join\x12).atoms.splitter.private.StatusJoinMessage\x1a).atoms.splitter.private.StatusJoinMessage(\x010\x01B!Z\x1fgo.atoms.co/splitter/pb/privateb\x06proto3"
 
 var (
 	file_atoms_splitter_private_status_proto_rawDescOnce sync.Once
@@ -94,18 +270,28 @@ func file_atoms_splitter_private_status_proto_rawDescGZIP() []byte {
 	return file_atoms_splitter_private_status_proto_rawDescData
 }
 
-var file_atoms_splitter_private_status_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
+var file_atoms_splitter_private_status_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_atoms_splitter_private_status_proto_goTypes = []any{
-	(*StatusSnapshot)(nil), // 0: atoms.splitter.private.StatusSnapshot
-	(*ServiceStatus)(nil),  // 1: atoms.splitter.private.ServiceStatus
+	(*StatusSnapshot)(nil),          // 0: atoms.splitter.private.StatusSnapshot
+	(*StatusMessage)(nil),           // 1: atoms.splitter.private.StatusMessage
+	(*StatusJoinMessage)(nil),       // 2: atoms.splitter.private.StatusJoinMessage
+	(*ServiceStatus)(nil),           // 3: atoms.splitter.private.ServiceStatus
+	(*pb.QualifiedServiceName)(nil), // 4: atoms.splitter.QualifiedServiceName
+	(*pb1.Message)(nil),             // 5: atoms.lib.net.session.Message
 }
 var file_atoms_splitter_private_status_proto_depIdxs = []int32{
-	1, // 0: atoms.splitter.private.StatusSnapshot.statuses:type_name -> atoms.splitter.private.ServiceStatus
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	3, // 0: atoms.splitter.private.StatusSnapshot.statuses:type_name -> atoms.splitter.private.ServiceStatus
+	3, // 1: atoms.splitter.private.StatusMessage.status:type_name -> atoms.splitter.private.ServiceStatus
+	4, // 2: atoms.splitter.private.StatusMessage.register:type_name -> atoms.splitter.QualifiedServiceName
+	5, // 3: atoms.splitter.private.StatusJoinMessage.session:type_name -> atoms.lib.net.session.Message
+	1, // 4: atoms.splitter.private.StatusJoinMessage.status:type_name -> atoms.splitter.private.StatusMessage
+	2, // 5: atoms.splitter.private.StatusLeaderService.Join:input_type -> atoms.splitter.private.StatusJoinMessage
+	2, // 6: atoms.splitter.private.StatusLeaderService.Join:output_type -> atoms.splitter.private.StatusJoinMessage
+	6, // [6:7] is the sub-list for method output_type
+	5, // [5:6] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_atoms_splitter_private_status_proto_init() }
@@ -114,15 +300,23 @@ func file_atoms_splitter_private_status_proto_init() {
 		return
 	}
 	file_atoms_splitter_private_state_proto_init()
+	file_atoms_splitter_private_status_proto_msgTypes[1].OneofWrappers = []any{
+		(*StatusMessage_Status)(nil),
+		(*StatusMessage_Register)(nil),
+	}
+	file_atoms_splitter_private_status_proto_msgTypes[2].OneofWrappers = []any{
+		(*StatusJoinMessage_Session)(nil),
+		(*StatusJoinMessage_Status)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_atoms_splitter_private_status_proto_rawDesc), len(file_atoms_splitter_private_status_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   1,
+			NumMessages:   3,
 			NumExtensions: 0,
-			NumServices:   0,
+			NumServices:   1,
 		},
 		GoTypes:           file_atoms_splitter_private_status_proto_goTypes,
 		DependencyIndexes: file_atoms_splitter_private_status_proto_depIdxs,
