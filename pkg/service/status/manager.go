@@ -9,9 +9,10 @@ import (
 	"go.atoms.co/lib/contextx"
 	"go.atoms.co/lib/log"
 	"go.atoms.co/lib/net/grpcx"
+	"go.atoms.co/lib/net/location/go/location"
 	"go.atoms.co/lib/net/session/go/session"
 
-	pb "go.atoms.co/splitter/pb/private"
+	splitterprivatepb "go.atoms.co/splitter/pb/private"
 	"go.atoms.co/splitter/pkg/core"
 	"go.atoms.co/splitter/pkg/model"
 	"go.atoms.co/splitter/pkg/service/leader"
@@ -28,13 +29,16 @@ type Proxy interface {
 // Factory creates a local status leader for the lifetime of ctx.
 type Factory func(ctx context.Context) (iox.AsyncCloser, Proxy)
 
+// JoinFn is the function to join status leader
+type JoinFn func(ctx context.Context, instance location.Instance, handler grpcx.Handler[StatusMessage, StatusMessage]) error
+
 // Manager owns the local status leader's lifecycle and resolves the remote leader.
 // Its directives must describe leadership of the status Raft group.
 type Manager interface {
 	iox.RAsyncCloser
 	Proxy
 
-	Resolve(ctx context.Context) (pb.StatusLeaderServiceClient, error)
+	Resolve(ctx context.Context) (splitterprivatepb.StatusLeaderServiceClient, error)
 	Drain(timeout time.Duration)
 }
 
@@ -46,7 +50,7 @@ type ResolvingManager struct {
 	factory Factory
 	mu      sync.Mutex
 	local   Proxy
-	remote  pb.StatusLeaderServiceClient
+	remote  splitterprivatepb.StatusLeaderServiceClient
 }
 
 func NewManager(in <-chan leader.Directive, factory Factory) *ResolvingManager {
@@ -59,7 +63,7 @@ func NewManager(in <-chan leader.Directive, factory Factory) *ResolvingManager {
 	return m
 }
 
-func (m *ResolvingManager) Resolve(ctx context.Context) (pb.StatusLeaderServiceClient, error) {
+func (m *ResolvingManager) Resolve(ctx context.Context) (splitterprivatepb.StatusLeaderServiceClient, error) {
 	if client, ok := m.tryRemote(); ok {
 		return client, nil
 	}
@@ -181,14 +185,14 @@ func (m *ResolvingManager) follow(ctx context.Context, halt iox.AsyncCloser, id,
 			m.mu.Unlock()
 			return // leader changes
 		}
-		m.remote = pb.NewStatusLeaderServiceClient(cc)
+		m.remote = splitterprivatepb.NewStatusLeaderServiceClient(cc)
 		m.mu.Unlock()
 
 		<-halt.Closed()
 	}
 }
 
-func (m *ResolvingManager) tryRemote() (pb.StatusLeaderServiceClient, bool) {
+func (m *ResolvingManager) tryRemote() (splitterprivatepb.StatusLeaderServiceClient, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
