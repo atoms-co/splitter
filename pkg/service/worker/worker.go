@@ -19,6 +19,7 @@ import (
 	"go.atoms.co/lib/syncx"
 	"go.atoms.co/lib/timex"
 	"go.atoms.co/slicex"
+	"go.atoms.co/splitter/pkg/service/status"
 
 	splitterprivatepb "go.atoms.co/splitter/pb/private"
 	"go.atoms.co/splitter/pkg/core"
@@ -37,6 +38,9 @@ var (
 )
 
 type JoinFn func(ctx context.Context, self location.Instance, handler grpcx.Handler[leader.Message, leader.Message]) error
+
+// JoinStatusFn is the function to join status leader
+type JoinStatusFn func(ctx context.Context, instance location.Instance, handler grpcx.Handler[status.StatusMessage, status.StatusMessage]) error
 
 type CoordinatorFactory func(ctx context.Context, service model.QualifiedServiceName, state core.State, updates <-chan core.Update) (coordinator.Coordinator, <-chan core.ServiceStatusMessage)
 
@@ -65,6 +69,14 @@ type Worker interface {
 	Drain(timeout time.Duration)
 }
 
+type Options func(*worker)
+
+func WithJoinStatusFn(joinStatusFn JoinStatusFn) Options {
+	return func(w *worker) {
+		w.joinStatusFn = joinStatusFn
+	}
+}
+
 type worker struct {
 	iox.AsyncCloser
 
@@ -72,9 +84,9 @@ type worker struct {
 	joinFn  JoinFn
 	factory CoordinatorFactory
 
-	status *joinStatus           // leader connectivity status
-	in     <-chan leader.Message // leader incoming messages (empty and not closed, if disconnected)
-	out    chan<- leader.Message // leader outgoing messages (empty and not closed, if disconnected)
+	mainJoinStatus *joinStatus           // connectivity status to main leader
+	in             <-chan leader.Message // leader incoming messages (empty and not closed, if disconnected)
+	out            chan<- leader.Message // leader outgoing messages (empty and not closed, if disconnected)
 
 	cluster  *core.Cluster
 	clusters chan *core.Cluster
@@ -87,9 +99,15 @@ type worker struct {
 	inject chan func()
 
 	drain iox.AsyncCloser
+
+	// status raft cluster related fields
+	joinStatusFn     JoinStatusFn // Also used as switch to tell if status cluster is enabled or not
+	statusJoinStatus *joinStatus  // connectivity status to status leader
+	statusIn         <-chan status.StatusMessage
+	statusOut        chan<- status.StatusMessage
 }
 
-func New(loc location.Location, endpoint string, joinFn JoinFn, factory CoordinatorFactory) (Worker, <-chan *core.Cluster) {
+func New(loc location.Location, endpoint string, joinFn JoinFn, factory CoordinatorFactory, opts ...Options) (Worker, <-chan *core.Cluster) {
 	quit := iox.NewAsyncCloser()
 	w := &worker{
 		AsyncCloser: quit,
@@ -105,8 +123,16 @@ func New(loc location.Location, endpoint string, joinFn JoinFn, factory Coordina
 		inject:      make(chan func()),
 		drain:       iox.WithQuit(quit.Closed(), iox.NewAsyncCloser()),
 	}
-	go w.join(context.Background())
-	go w.process(context.Background())
+	for _, fn := range opts {
+		fn(w)
+	}
+
+	ctx := context.Background()
+	go w.join(ctx)
+	if w.joinStatusFn != nil {
+		go w.joinStatus(ctx)
+	}
+	go w.process(ctx)
 
 	return w, w.clusters
 }
@@ -187,7 +213,7 @@ func (w *worker) Observe(ctx context.Context, sid session.ID, observer location.
 
 func (w *worker) Joined(ctx context.Context) (bool, error) {
 	return syncx.Txn1(ctx, w.txn, func() (bool, error) {
-		return w.status != nil, nil
+		return w.mainJoinStatus != nil, nil
 	})
 }
 
@@ -232,6 +258,35 @@ func (w *worker) join(ctx context.Context) {
 	}
 }
 
+func (w *worker) joinStatus(ctx context.Context) {
+	wctx, _ := contextx.WithQuitCancel(ctx, w.Closed())
+	for !w.drain.IsClosed() {
+		log.Infof(ctx, "Worker %v attempting to join status leader", w.self)
+
+		err := w.joinStatusFn(wctx, w.self.Instance(), func(ctx context.Context, in <-chan status.StatusMessage) (<-chan status.StatusMessage, error) {
+			return syncx.Txn1(ctx, w.txn, func() (<-chan status.StatusMessage, error) {
+				return w.joinStatusLeader(ctx, in)
+			})
+		})
+
+		log.Infof(ctx, "Worker %v disconnected from status leader: %v", w.self, err)
+
+		syncx.Txn0(wctx, w.txn, func() {
+			w.lostStatusLeader(ctx)
+		})
+
+		backoff := time.Second + randx.Duration(time.Second) // short random backoff on disconnect if not draining
+		select {
+		case <-time.After(backoff):
+			break
+		case <-w.drain.Closed():
+			return
+		case <-wctx.Done():
+			return
+		}
+	}
+}
+
 func (w *worker) joinLeader(ctx context.Context, in <-chan leader.Message) (<-chan leader.Message, error) {
 	w.lostLeader(ctx) // sanity check
 
@@ -246,7 +301,7 @@ func (w *worker) joinLeader(ctx context.Context, in <-chan leader.Message) (<-ch
 
 	w.in = in
 	w.out = out
-	w.status = &joinStatus{
+	w.mainJoinStatus = &joinStatus{
 		connected: time.Now(),
 	}
 	w.lease = nil
@@ -254,18 +309,32 @@ func (w *worker) joinLeader(ctx context.Context, in <-chan leader.Message) (<-ch
 	return out, nil
 }
 
+func (w *worker) joinStatusLeader(ctx context.Context, in <-chan status.StatusMessage) (<-chan status.StatusMessage, error) {
+	w.lostStatusLeader(ctx)
+
+	statusOut := make(chan status.StatusMessage, 2_000)
+
+	w.statusIn = in
+	w.statusOut = statusOut
+	w.statusJoinStatus = &joinStatus{
+		connected: time.Now(),
+	}
+
+	return statusOut, nil
+}
+
 func (w *worker) lostLeader(ctx context.Context) {
-	if w.status == nil {
+	if w.mainJoinStatus == nil {
 		return // ok: already disconnected
 	}
 
-	log.Infof(ctx, "Lost connection to leader, connected=%v, #grants=%v", time.Since(w.status.connected), len(w.grants))
+	log.Infof(ctx, "Lost connection to leader, connected=%v, #grants=%v", time.Since(w.mainJoinStatus.connected), len(w.grants))
 
 	close(w.out)
 
 	w.in = make(chan leader.Message)
 	w.out = make(chan leader.Message)
-	w.status = nil
+	w.mainJoinStatus = nil
 	w.lease = nil
 
 	for _, g := range w.grants {
@@ -273,6 +342,19 @@ func (w *worker) lostLeader(ctx context.Context) {
 			g.State = LeaseStale
 		}
 	}
+}
+
+func (w *worker) lostStatusLeader(ctx context.Context) {
+	if w.statusJoinStatus == nil {
+		return
+	}
+
+	log.Infof(ctx, "Lost connection to status leader connected=%v", time.Since(w.statusJoinStatus.connected))
+	close(w.statusOut)
+
+	w.statusIn = make(chan status.StatusMessage)
+	w.statusOut = make(chan status.StatusMessage)
+	w.statusJoinStatus = nil
 }
 
 func (w *worker) process(ctx context.Context) {
@@ -301,7 +383,7 @@ steady:
 
 		case <-statsTimer.C:
 			// record metrics
-			log.Infof(ctx, "Worker %v, joined=%v, #services=%v, #grants=%v", w.self, w.status != nil, len(w.services), len(w.grants))
+			log.Infof(ctx, "Worker %v, joined=%v, #services=%v, #grants=%v", w.self, w.mainJoinStatus != nil, len(w.services), len(w.grants))
 			w.emitMetrics(ctx)
 
 		case <-w.drain.Closed():
@@ -312,10 +394,10 @@ steady:
 		}
 	}
 
-	log.Infof(ctx, "Worker %v draining, joined=%v, #grants=%v", w.self, w.status != nil, len(w.grants))
+	log.Infof(ctx, "Worker %v draining, joined=%v, #grants=%v", w.self, w.mainJoinStatus != nil, len(w.grants))
 	now := time.Now()
 
-	if w.status == nil || !w.trySend(ctx, leader.NewDeregister()) {
+	if w.mainJoinStatus == nil || !w.trySend(ctx, leader.NewDeregister()) {
 		log.Errorf(ctx, "Worker %v draining while disconnected/stuck. Hard close", w.self)
 		return
 	}
@@ -614,7 +696,7 @@ func (w *worker) trySend(ctx context.Context, msg leader.Message) bool {
 }
 
 func (w *worker) mustSend(ctx context.Context, msg leader.Message) {
-	if w.status == nil {
+	if w.mainJoinStatus == nil {
 		return // ok: disconnected
 	}
 

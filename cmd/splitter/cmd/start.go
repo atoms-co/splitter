@@ -76,6 +76,7 @@ func makeStartCommand() *cobra.Command {
 		// (2) Start raft groups
 		// (2.1) Setup status raft group and server
 		var statusServer *server.StatusServer
+		serverOpts := []server.Option{server.WithFastActivation(*fastActivation)}
 		if *statusEnabled {
 			statusFSM := statusstorage.NewFSM()
 			statusRaftAddress, err := replacePort(*raftServer, *statusRaftPort)
@@ -106,6 +107,8 @@ func makeStartCommand() *cobra.Command {
 			})
 
 			statusServer = server.NewStatusServer(loc, statusManager, cluster)
+
+			serverOpts = append(serverOpts, server.WithStastusManager(statusManager))
 		}
 
 		// (2.2) Setup main raft group and server
@@ -127,7 +130,7 @@ func makeStartCommand() *cobra.Command {
 		})
 
 		// TODO: pass status manager to main server so that the coordinators could join status server
-		s := server.New(wctx, loc, *splitterServer, c, manager, server.WithFastActivation(*fastActivation))
+		s := server.New(wctx, loc, *splitterServer, c, manager, serverOpts...)
 
 		// (3) Start servers
 		// (3.1) Start main server

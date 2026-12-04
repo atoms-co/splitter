@@ -49,7 +49,7 @@ type ResolvingManager struct {
 	remote  splitterprivatepb.StatusLeaderServiceClient
 }
 
-func NewManager(in <-chan leader.Directive, factory Factory) *ResolvingManager {
+func NewManager(in <-chan leader.Directive, factory Factory) Manager {
 	m := &ResolvingManager{
 		AsyncCloser: iox.NewAsyncCloser(),
 		halt:        iox.NewAsyncCloser(),
