@@ -71,64 +71,12 @@ func makeStartCommand() *cobra.Command {
 		go pprofx.Start(ctx)
 
 		hclogger := hclog.New(ctx, "", log.SevDebug)
-
-		// (2) Start main raft group
-		// (2.1) Setup raft
-		fsm := raftstorage.NewFSM()
-		r, c, d, err := setupRaft(fsm, *dataPath, *raftID, *raftServer, *raftPort, *splitterPort, *raftJoinPeers, *raftSnapshotThreshold, *raftFastBootstrap, hclogger, cluster.WithClusterGroup(cluster.MainRaftGroup))
-		if err != nil {
-			log.Fatalf(ctx, "Failed to setup main raft: %v", err)
-		}
-
-		// (2.2) Initialize main Server components and Server
 		loc := location.NewFromEnv()
-		storage := raftstorage.New(raft.ServerID(*raftID), r, fsm)
 
-		var lopts []leader.Option
-		if *fastActivation {
-			lopts = append(lopts, leader.WithFastActivation())
-		}
-		manager := leader.NewManager(d, func(ctx context.Context) (iox.AsyncCloser, leader.Proxy) {
-			ret := leader.New(ctx, loc, storage, lopts...)
-			return ret, ret
-		})
-
-		s := server.New(wctx, loc, *splitterServer, c, manager, server.WithFastActivation(*fastActivation))
-
-		// (2.3) Start main server
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			defer quit.Close()
-
-			listener, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%v", *port))
-			if err != nil {
-				log.Errorf(ctx, "failed to open port %v: %v", *port, err)
-				return
-			}
-			log.Infof(ctx, "Serving public traffic on port %d", *port)
-			if err := s.Serve(wctx, listener); err != nil {
-				log.Errorf(ctx, "Server exited: %v", err)
-			}
-		})
-
-		wg.Go(func() {
-			defer quit.Close()
-
-			listener, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%v", *splitterPort))
-			if err != nil {
-				log.Errorf(ctx, "failed to open port %v: %v", *splitterPort, err)
-				return
-			}
-			log.Infof(ctx, "Serving internal traffic on port %d", *splitterPort)
-			if err := s.ServeInternal(wctx, listener); err != nil {
-				log.Errorf(ctx, "Server exited: %v", err)
-			}
-		})
-
-		// (3) Start status raft group if enabled
+		// (2) Start raft groups
+		// (2.1) Setup status raft group and server
 		var statusServer *server.StatusServer
 		if *statusEnabled {
-			// (3.1) Setup raft
 			statusFSM := statusstorage.NewFSM()
 			statusRaftAddress, err := replacePort(*raftServer, *statusRaftPort)
 			if err != nil {
@@ -158,7 +106,62 @@ func makeStartCommand() *cobra.Command {
 			})
 
 			statusServer = server.NewStatusServer(loc, statusManager, cluster)
+		}
 
+		// (2.2) Setup main raft group and server
+		fsm := raftstorage.NewFSM()
+		r, c, d, err := setupRaft(fsm, *dataPath, *raftID, *raftServer, *raftPort, *splitterPort, *raftJoinPeers, *raftSnapshotThreshold, *raftFastBootstrap, hclogger, cluster.WithClusterGroup(cluster.MainRaftGroup))
+		if err != nil {
+			log.Fatalf(ctx, "Failed to setup main raft: %v", err)
+		}
+
+		storage := raftstorage.New(raft.ServerID(*raftID), r, fsm)
+
+		var lopts []leader.Option
+		if *fastActivation {
+			lopts = append(lopts, leader.WithFastActivation())
+		}
+		manager := leader.NewManager(d, func(ctx context.Context) (iox.AsyncCloser, leader.Proxy) {
+			ret := leader.New(ctx, loc, storage, lopts...)
+			return ret, ret
+		})
+
+		// TODO: pass status manager to main server so that the coordinators could join status server
+		s := server.New(wctx, loc, *splitterServer, c, manager, server.WithFastActivation(*fastActivation))
+
+		// (3) Start servers
+		// (3.1) Start main server
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			defer quit.Close()
+
+			listener, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%v", *port))
+			if err != nil {
+				log.Errorf(ctx, "failed to open port %v: %v", *port, err)
+				return
+			}
+			log.Infof(ctx, "Serving public traffic on port %d", *port)
+			if err := s.Serve(wctx, listener); err != nil {
+				log.Errorf(ctx, "Server exited: %v", err)
+			}
+		})
+
+		wg.Go(func() {
+			defer quit.Close()
+
+			listener, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%v", *splitterPort))
+			if err != nil {
+				log.Errorf(ctx, "failed to open port %v: %v", *splitterPort, err)
+				return
+			}
+			log.Infof(ctx, "Serving internal traffic on port %d", *splitterPort)
+			if err := s.ServeInternal(wctx, listener); err != nil {
+				log.Errorf(ctx, "Server exited: %v", err)
+			}
+		})
+
+		// (3.2) Start status server
+		if *statusEnabled {
 			bindAddress := fmt.Sprintf("0.0.0.0:%d", *statusRpcPort)
 			listener, err := net.Listen("tcp", bindAddress)
 			if err != nil {
@@ -193,6 +196,7 @@ func makeStartCommand() *cobra.Command {
 			})
 		}
 
+		// (4) Wait for termination
 		go func() {
 			defer quit.Close()
 
