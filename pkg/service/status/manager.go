@@ -9,7 +9,6 @@ import (
 	"go.atoms.co/lib/contextx"
 	"go.atoms.co/lib/log"
 	"go.atoms.co/lib/net/grpcx"
-	"go.atoms.co/lib/net/location/go/location"
 	"go.atoms.co/lib/net/session/go/session"
 
 	splitterprivatepb "go.atoms.co/splitter/pb/private"
@@ -28,9 +27,6 @@ type Proxy interface {
 
 // Factory creates a local status leader for the lifetime of ctx.
 type Factory func(ctx context.Context) (iox.AsyncCloser, Proxy)
-
-// JoinFn is the function to join status leader
-type JoinFn func(ctx context.Context, instance location.Instance, handler grpcx.Handler[StatusMessage, StatusMessage]) error
 
 // Manager owns the local status leader's lifecycle and resolves the remote leader.
 // Its directives must describe leadership of the status Raft group.
