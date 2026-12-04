@@ -18,6 +18,7 @@ const (
 	DomainKey       metrics.Key = "domain"
 	PlacementKey    metrics.Key = "placement"
 	RaftServerIdKey metrics.Key = "raft_server_id"
+	RaftGroupKey    metrics.Key = "raft_group"
 	ResultKey       metrics.Key = "result"
 	ActionKey       metrics.Key = "action"
 	StatusKey       metrics.Key = "status"

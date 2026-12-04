@@ -16,6 +16,7 @@ go_library(
         "//pkg/service/coordinator",
         "//pkg/service/frontend",
         "//pkg/service/leader",
+        "//pkg/service/status",
         "//pkg/service/worker",
         "//proto/atoms/splitter:splitter_go_proto",
         "//proto/atoms/splitter/private:private_go_proto",
