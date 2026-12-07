@@ -21,7 +21,6 @@ go_library(
         "@co_atoms_go_lib//log",
         "@co_atoms_go_lib//net/grpcx",
         "@co_atoms_go_lib//syncx",
-        "@co_atoms_go_lib_net_location//go/location",
         "@co_atoms_go_lib_net_session//go/session",
     ],
 )
