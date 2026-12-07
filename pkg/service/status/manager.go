@@ -11,7 +11,7 @@ import (
 	"go.atoms.co/lib/net/grpcx"
 	"go.atoms.co/lib/net/session/go/session"
 
-	pb "go.atoms.co/splitter/pb/private"
+	splitterprivatepb "go.atoms.co/splitter/pb/private"
 	"go.atoms.co/splitter/pkg/core"
 	"go.atoms.co/splitter/pkg/model"
 	"go.atoms.co/splitter/pkg/service/leader"
@@ -34,26 +34,32 @@ type Manager interface {
 	iox.RAsyncCloser
 	Proxy
 
-	Resolve(ctx context.Context) (pb.StatusLeaderServiceClient, error)
+	Resolve(ctx context.Context) (splitterprivatepb.StatusLeaderServiceClient, error)
+	Drain(timeout time.Duration)
 }
 
 type ResolvingManager struct {
 	iox.AsyncCloser
+	halt  iox.AsyncCloser
+	drain iox.AsyncCloser
 
 	factory Factory
 	mu      sync.Mutex
 	local   Proxy
-	remote  pb.StatusLeaderServiceClient
-	halt    iox.AsyncCloser
+	remote  splitterprivatepb.StatusLeaderServiceClient
 }
 
 func NewManager(in <-chan leader.Directive, factory Factory) *ResolvingManager {
-	m := &ResolvingManager{AsyncCloser: iox.NewAsyncCloser(), factory: factory}
+	m := &ResolvingManager{
+		AsyncCloser: iox.NewAsyncCloser(),
+		halt:        iox.NewAsyncCloser(),
+		drain:       iox.NewAsyncCloser(),
+		factory:     factory}
 	go m.process(in)
 	return m
 }
 
-func (m *ResolvingManager) Resolve(ctx context.Context) (pb.StatusLeaderServiceClient, error) {
+func (m *ResolvingManager) Resolve(ctx context.Context) (splitterprivatepb.StatusLeaderServiceClient, error) {
 	if client, ok := m.tryRemote(); ok {
 		return client, nil
 	}
@@ -81,11 +87,17 @@ func (m *ResolvingManager) Write(ctx context.Context, value core.ServiceStatus) 
 	return model.ErrNotOwned
 }
 
+func (m *ResolvingManager) Drain(timeout time.Duration) {
+	m.drain.Close()
+	time.AfterFunc(timeout, m.Close)
+}
+
 func (m *ResolvingManager) process(in <-chan leader.Directive) {
 	defer m.Close()
 	defer m.reset()
 	ctx := context.Background()
 
+steady:
 	for {
 		select {
 		case directive, ok := <-in:
@@ -93,6 +105,8 @@ func (m *ResolvingManager) process(in <-chan leader.Directive) {
 				return
 			}
 			halt := m.reset()
+
+			// On leader change, async create or establish connection to leader.
 
 			switch directive.Type {
 			case leader.Lead:
@@ -109,9 +123,13 @@ func (m *ResolvingManager) process(in <-chan leader.Directive) {
 			default:
 				log.Errorf(ctx, "Invalid status leadership directive: %v", directive)
 			}
+		case <-m.drain.Closed():
+			break steady
 		case <-m.Closed():
 			return
 		}
+
+		log.Infof(ctx, "Status leader manager draining")
 	}
 }
 
@@ -131,7 +149,7 @@ func (m *ResolvingManager) lead(ctx context.Context, halt iox.AsyncCloser) {
 		m.local = proxy
 		m.mu.Unlock()
 
-		// (2) Wait for termination. I may be self-initiated, which is unexpected.
+		// (2) Wait for termination. It may be self-initiated, which is unexpected.
 		// In that case, it is re-created.
 
 		<-l.Closed()
@@ -163,14 +181,14 @@ func (m *ResolvingManager) follow(ctx context.Context, halt iox.AsyncCloser, id,
 			m.mu.Unlock()
 			return // leader changes
 		}
-		m.remote = pb.NewStatusLeaderServiceClient(cc)
+		m.remote = splitterprivatepb.NewStatusLeaderServiceClient(cc)
 		m.mu.Unlock()
 
 		<-halt.Closed()
 	}
 }
 
-func (m *ResolvingManager) tryRemote() (pb.StatusLeaderServiceClient, bool) {
+func (m *ResolvingManager) tryRemote() (splitterprivatepb.StatusLeaderServiceClient, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
