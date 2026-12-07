@@ -420,7 +420,8 @@ func snapshotHasServiceStatus(snapshot core.Snapshot, service model.QualifiedSer
 	for _, state := range snapshot.Tenants() {
 		for _, status := range state.Statuses() {
 			load := status.Load()
-			if load.Service() != service {
+			name, err := load.Service()
+			if err != nil || name != service {
 				continue
 			}
 

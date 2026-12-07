@@ -165,11 +165,15 @@ func NewPlacementRemoval(t model.QualifiedPlacementName) Update {
 	})
 }
 
-func NewServiceStatusUpdate(s ServiceStatus) Update {
+func NewServiceStatusUpdate(s ServiceStatus) (Update, error) {
+	service, err := s.Load().Service()
+	if err != nil {
+		return Update{}, err
+	}
 	return WrapUpdate(&splitterprivatepb.Update{
-		Name:   string(s.Load().Service().Tenant),
+		Name:   string(service.Tenant),
 		Status: UnwrapServiceStatus(s),
-	})
+	}), nil
 }
 
 func WrapUpdate(pb *splitterprivatepb.Update) Update {

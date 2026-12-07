@@ -149,8 +149,9 @@ func TestWorker(t *testing.T) {
 
 			reported, ok := wMsg.ServiceStatus()
 			require.True(t, ok)
-			assert.Equal(t, service1.Tenant, reported.Load().Service().Tenant)
-			assert.Equal(t, service1, reported.Load().Service())
+			name, err := reported.Load().Service()
+			require.NoError(t, err)
+			assert.Equal(t, service1, name)
 		})
 	})
 }

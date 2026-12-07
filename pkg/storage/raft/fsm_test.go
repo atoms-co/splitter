@@ -62,7 +62,9 @@ func TestStorage_UpdateServiceStatusThroughRaft(t *testing.T) {
 		status := core.NewServiceStatus(core.NewServiceLoadInfo(serviceName, []core.DomainLoadInfo{
 			domainLoadInfo,
 		}, core.WithServiceTrackerSnapshot(serviceTracker), core.WithServiceQuantileInfo(serviceQuantile)))
-		require.NoError(t, db.Update(ctx, core.NewServiceStatusUpdate(status)))
+		update, err := core.NewServiceStatusUpdate(status)
+		require.NoError(t, err)
+		require.NoError(t, db.Update(ctx, update))
 
 		// require ServiceStatus in raft log
 		lastIndex, err := logStore.LastIndex()

@@ -33,7 +33,7 @@ func TestCache_SnapshotAndRestoreStatus(t *testing.T) {
 	require.NoError(t, err)
 	serviceInfo := model.NewServiceInfo(service, deps.serviceInfo.Version()+1, time.Now())
 	require.NoError(t, restored.Update(core.NewServiceUpdate(serviceInfo), false))
-	require.NoError(t, restored.Update(core.NewServiceStatusUpdate(serviceStatus(service.Name(), domainLoad(deps.domain.Name()))), false))
+	require.NoError(t, restored.Update(serviceStatusUpdate(t, serviceStatus(service.Name(), domainLoad(deps.domain.Name()))), false))
 	_, ok = restored.ServiceStatus(service.Name())
 	require.True(t, ok)
 
@@ -51,7 +51,7 @@ func TestCache_SnapshotAndRestoreStatus(t *testing.T) {
 func TestCache_StatusRemoval(t *testing.T) {
 	t.Run("tenant removed", func(t *testing.T) {
 		deps := createDeps(t, true)
-		require.NoError(t, deps.cache.Update(core.NewServiceStatusUpdate(serviceStatus(deps.service.Name(), domainLoad(deps.domain.Name()))), false))
+		require.NoError(t, deps.cache.Update(serviceStatusUpdate(t, serviceStatus(deps.service.Name(), domainLoad(deps.domain.Name()))), false))
 		_, ok := deps.cache.ServiceStatus(deps.service.Name())
 		require.True(t, ok)
 
@@ -66,7 +66,7 @@ func TestCache_StatusRemoval(t *testing.T) {
 
 	t.Run("service removed", func(t *testing.T) {
 		deps := createDeps(t, true)
-		require.NoError(t, deps.cache.Update(core.NewServiceStatusUpdate(serviceStatus(deps.service.Name(), domainLoad(deps.domain.Name()))), false))
+		require.NoError(t, deps.cache.Update(serviceStatusUpdate(t, serviceStatus(deps.service.Name(), domainLoad(deps.domain.Name()))), false))
 		_, ok := deps.cache.ServiceStatus(deps.service.Name())
 		require.True(t, ok)
 
@@ -80,7 +80,7 @@ func TestCache_StatusRemoval(t *testing.T) {
 
 	t.Run("service track load disabled", func(t *testing.T) {
 		deps := createDeps(t, true)
-		require.NoError(t, deps.cache.Update(core.NewServiceStatusUpdate(serviceStatus(deps.service.Name(), domainLoad(deps.domain.Name()))), false))
+		require.NoError(t, deps.cache.Update(serviceStatusUpdate(t, serviceStatus(deps.service.Name(), domainLoad(deps.domain.Name()))), false))
 		_, ok := deps.cache.ServiceStatus(deps.service.Name())
 		require.True(t, ok)
 
@@ -102,7 +102,7 @@ func TestCache_StatusRemoval(t *testing.T) {
 
 	t.Run("domain removed", func(t *testing.T) {
 		deps := createDeps(t, true)
-		require.NoError(t, deps.cache.Update(core.NewServiceStatusUpdate(serviceStatus(deps.service.Name(), domainLoad(deps.domain.Name()))), false))
+		require.NoError(t, deps.cache.Update(serviceStatusUpdate(t, serviceStatus(deps.service.Name(), domainLoad(deps.domain.Name()))), false))
 		_, ok := deps.cache.ServiceStatus(deps.service.Name())
 		require.True(t, ok)
 
@@ -156,6 +156,18 @@ func createDeps(t *testing.T, trackLoad bool) cacheTestDeps {
 	}
 }
 
+func serviceStatusUpdate(t *testing.T, status core.ServiceStatus) core.Update {
+	t.Helper()
+	update, err := core.NewServiceStatusUpdate(status)
+	require.NoError(t, err)
+	return update
+}
+
+func TestNewServiceStatusUpdateRejectsInvalidService(t *testing.T) {
+	_, err := core.NewServiceStatusUpdate(serviceStatus(model.QualifiedServiceName{Tenant: tenantName}))
+	require.ErrorContains(t, err, "invalid service name")
+}
+
 func serviceStatus(qsn model.QualifiedServiceName, loads ...core.DomainLoadInfo) core.ServiceStatus {
 	serviceLoad := core.NewServiceLoadInfo(qsn, loads)
 	status := core.NewServiceStatus(serviceLoad)
@@ -174,7 +186,8 @@ func domainLoad(domain model.QualifiedDomainName) core.DomainLoadInfo {
 }
 
 func serviceLoadHasDomain(load core.ServiceLoadInfo, domain model.QualifiedDomainName) bool {
-	if load.Service() != domain.Service {
+	service, err := load.Service()
+	if err != nil || service != domain.Service {
 		return false
 	}
 	for _, domainLoad := range load.Domains() {

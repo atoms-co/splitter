@@ -132,16 +132,33 @@ func (c *Cache) Restore(snapshot core.Snapshot) {
 	c.tenants = map[model.TenantName]*tenantInfo{}
 	for _, s := range snapshot.Tenants() {
 		info := s.Tenant()
+		statuses := make(map[model.QualifiedServiceName]core.ServiceStatus)
+		for _, status := range s.Statuses() {
+			if service, err := status.Load().Service(); err == nil {
+				statuses[service] = status
+			}
+		}
 		c.tenants[info.Name()] = &tenantInfo{
 			info:       info,
 			services:   mapx.New(s.Services(), model.ServiceInfoEx.Name),
 			placements: mapx.New(s.Placements(), core.InternalPlacementInfo.Name),
-			statuses:   mapx.New(s.Statuses(), func(v core.ServiceStatus) model.QualifiedServiceName { return v.Load().Service() }),
+			statuses:   statuses,
 		}
 	}
 }
 
 func (c *Cache) Update(update core.Update, strict bool) error {
+	status, hasStatus := update.ServiceStatus()
+	var service model.QualifiedServiceName
+	if hasStatus {
+		var err error
+		service, err = status.Load().Service()
+		if err != nil && strict {
+			return err
+		}
+		hasStatus = err == nil
+	}
+
 	s, err := c.cloneTenant(update, strict)
 	if err != nil {
 		return err
@@ -192,12 +209,10 @@ func (c *Cache) Update(update core.Update, strict bool) error {
 
 	c.tenants[update.Name()] = s
 
-	status, ok := update.ServiceStatus()
-	if !ok {
+	if !hasStatus {
 		return nil
 	}
 
-	service := status.Load().Service()
 	info, ok := c.Service(service)
 	if !ok || !info.Service().Config().TrackLoad() {
 		// service or tenant does not exist, or TrackLoad is not enabled
