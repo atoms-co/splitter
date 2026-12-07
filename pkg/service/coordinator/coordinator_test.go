@@ -1394,7 +1394,9 @@ func TestCoordinator_ConsumerShardLoad(t *testing.T) {
 
 		// coordinator should send ServiceStatusMessage to its out chan
 		statusMsg := assertx.Element(t, cOut)
-		require.Equal(t, c.name.String(), statusMsg.Load().Service().String())
+		service, err := statusMsg.Load().Service()
+		require.NoError(t, err)
+		require.Equal(t, c.name, service)
 
 		// tracker should be empty after rotation
 		dl, ok = c.tracker.domains[domainName].domainLoad()

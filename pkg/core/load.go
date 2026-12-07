@@ -368,12 +368,8 @@ func NewServiceLoadInfo(service model.QualifiedServiceName, info []DomainLoadInf
 	return ServiceLoadInfo{pb: pb}
 }
 
-func (t ServiceLoadInfo) Service() model.QualifiedServiceName {
-	name, err := model.ParseQualifiedServiceName(t.pb.GetService())
-	if err != nil {
-		return model.QualifiedServiceName{}
-	}
-	return name
+func (t ServiceLoadInfo) Service() (model.QualifiedServiceName, error) {
+	return model.ParseQualifiedServiceName(t.pb.GetService())
 }
 
 func (t ServiceLoadInfo) Domains() []DomainLoadInfo {

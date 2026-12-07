@@ -633,7 +633,10 @@ func (w *Writer) applyUpdateAsync(ctx context.Context, upd core.Update) iox.Asyn
 
 // UpdateServiceStatusAsync attempts to update ServiceStatus. Does not wait for response.
 func (w *Writer) UpdateServiceStatusAsync(ctx context.Context, status core.ServiceStatus) error {
-	upd := core.NewServiceStatusUpdate(status)
+	upd, err := core.NewServiceStatusUpdate(status)
+	if err != nil {
+		return err
+	}
 	if err := w.cache.Update(upd, true); err != nil {
 		return err
 	}
