@@ -6,33 +6,32 @@ import "atoms/splitter/private/state.proto";
 
 option go_package = "go.atoms.co/splitter/pb/private";
 
-// StatusSnapshot contains completed services and chunks applied before the snapshot
-// for writes that are still incomplete.
+// StatusSnapshot contains completed services and chunks applied before the snapshot.
 message StatusSnapshot {
   repeated ServiceStatus statuses = 1;
   bytes chunks = 2;
 }
 
-message StatusMessage {
-  oneof msg {
-    // Whole status returned by the leader on join, then reported by the coordinator.
-    // An empty status means the leader has no stored history.
-    ServiceStatus status = 1;
-    // First application message from the coordinator identifies its service.
-    atoms.splitter.QualifiedServiceName register = 2;
-  }
+// StatusRequest is used by the worker to request service status from the leader
+message StatusRequest {
+  atoms.splitter.QualifiedServiceName service = 1;
 }
 
-// StatusJoinMessage is the message exchanged between worker and status leader.
-message StatusJoinMessage {
+// StatusMessage is the message exchange between worker and status leader.
+message StatusMessage {
   oneof msg {
+    // session message, exchanged when building connection.
     atoms.lib.net.session.Message session = 1;
-    StatusMessage status = 2;
+    // Whole status returned from or reported to the status leader.
+    // Even the service does not have any history, the service name must present in status.
+    ServiceStatus status = 2;
+    // Request sent by the worker to status leader for service status lookup.
+    StatusRequest request = 3;
   }
 }
 
 // StatusLeaderService is the internal leader service for service status.
 service StatusLeaderService {
   // Join maintains a bi-directional connection between a worker and the status leader.
-  rpc Join(stream StatusJoinMessage) returns (stream StatusJoinMessage);
+  rpc Join(stream StatusMessage) returns (stream StatusMessage);
 }

@@ -2,12 +2,7 @@ package status
 
 import (
 	"context"
-	"fmt"
 	"sync"
-	"time"
-
-	"google.golang.org/grpc/codes"
-	grpcstatus "google.golang.org/grpc/status"
 
 	"go.atoms.co/iox"
 	"go.atoms.co/lib/contextx"
@@ -39,40 +34,9 @@ func NewLeader(ctx context.Context, storage *raftstatus.Storage) *Leader {
 // Join accepts a worker session on the active local status leader.
 func (s *Leader) Join(ctx context.Context, sid session.ID, in <-chan StatusMessage) (<-chan StatusMessage, error) {
 	wctx, cancel := contextx.WithQuitCancel(ctx, s.Closed())
-
-	// (1) Initial hand shaking.
-	// Coordinator sends service to leader and leader sends service status back
-	initialCtx, initialCancel := context.WithTimeout(wctx, 10*time.Second)
-	defer initialCancel()
-	var register StatusMessage
-	select {
-	case message, ok := <-in:
-		if !ok {
-			cancel()
-			return nil, fmt.Errorf("missing status registration: %w", model.ErrInvalid)
-		}
-		register = message
-	case <-initialCtx.Done():
-		cancel()
-		return nil, initialCtx.Err()
-	}
-	service, ok := register.Register()
-	if !ok {
-		cancel()
-		return nil, fmt.Errorf("expected status service registration: %w", model.ErrInvalid)
-	}
-
-	// Read service status and send back to the coordinator
-	value, err := s.Read(initialCtx, service)
-	if err != nil {
-		cancel()
-		return nil, rpcError(err)
-	}
 	out := make(chan StatusMessage, 1)
-	out <- NewStatusMessage(value)
 
 	go func() {
-		// (2) process status message from the coordinator
 		defer cancel()
 		defer close(out)
 		for {
@@ -81,17 +45,35 @@ func (s *Leader) Join(ctx context.Context, sid session.ID, in <-chan StatusMessa
 				if !ok || wctx.Err() != nil {
 					return
 				}
-				value := message.Status()
-				if !message.IsStatus() || core.UnwrapServiceStatus(value) == nil {
-					log.Warnf(wctx, "Missing service status from session %v", sid)
-					return
-				}
-				if value.Load().Service() != service {
-					log.Warnf(wctx, "Status service mismatch from session %v: expected %v", sid, service)
-					return
-				}
-				if err := s.Write(wctx, value); err != nil {
-					log.Warnf(wctx, "Status write from session %v failed: %v", sid, err)
+				switch {
+				case message.IsRequest():
+					service, err := message.Request().Service()
+					if err != nil {
+						log.Warnf(wctx, "Invalid status request from session %v: %v", sid, err)
+						return
+					}
+					status, err := s.Read(wctx, service)
+					if err != nil {
+						log.Warnf(wctx, "Status read for %v from session %v failed: %v", service, sid, err)
+						return
+					}
+					if core.UnwrapServiceStatus(status) == nil {
+						// Return service name even if service status does not exist.
+						status = core.NewServiceStatus(core.NewServiceLoadInfo(service, nil))
+					}
+					select {
+					case out <- NewStatusMessage(status):
+					case <-wctx.Done():
+						return
+					}
+				case message.IsStatus():
+					status := message.Status()
+					if err := s.Write(wctx, status); err != nil {
+						log.Warnf(wctx, "Status write session %v failed: %v", sid, err)
+						return
+					}
+				default:
+					log.Warnf(wctx, "Unexpected %v message from status session %v", message.Type(), sid)
 					return
 				}
 			case <-wctx.Done():
@@ -148,14 +130,4 @@ func (s *Leader) txn(ctx context.Context, fn func() error) error {
 	case <-s.Closed():
 		return model.ErrDraining
 	}
-}
-
-func rpcError(err error) error {
-	if err == nil {
-		return nil
-	}
-	if grpcstatus.Code(err) != codes.Unknown {
-		return err
-	}
-	return grpcstatus.Error(codes.Unavailable, err.Error())
 }

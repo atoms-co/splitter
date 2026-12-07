@@ -9,67 +9,28 @@ import (
 	"go.atoms.co/splitter/pkg/model"
 )
 
-// StatusJoinMessage carries session messages or status messages.
-type StatusJoinMessage struct {
-	pb *splitterprivatepb.StatusJoinMessage
+// StatusRequest identifies the service whose status the worker wants to look up.
+type StatusRequest struct {
+	pb *splitterprivatepb.StatusRequest
 }
 
-func WrapStatusJoinMessage(pb *splitterprivatepb.StatusJoinMessage) StatusJoinMessage {
-	return StatusJoinMessage{pb: pb}
+func NewStatusRequest(service model.QualifiedServiceName) StatusRequest {
+	return WrapStatusRequest(&splitterprivatepb.StatusRequest{Service: service.ToProto()})
 }
 
-func UnwrapStatusJoinMessage(m StatusJoinMessage) *splitterprivatepb.StatusJoinMessage {
-	return m.pb
+func WrapStatusRequest(pb *splitterprivatepb.StatusRequest) StatusRequest {
+	return StatusRequest{pb: pb}
 }
 
-func NewStatusJoinSessionMessage(m session.Message) StatusJoinMessage {
-	return WrapStatusJoinMessage(&splitterprivatepb.StatusJoinMessage{
-		Msg: &splitterprivatepb.StatusJoinMessage_Session{
-			Session: session.UnwrapMessage(m),
-		},
-	})
+func UnwrapStatusRequest(request StatusRequest) *splitterprivatepb.StatusRequest {
+	return request.pb
 }
 
-func NewStatusJoinStatusMessage(m StatusMessage) StatusJoinMessage {
-	return WrapStatusJoinMessage(&splitterprivatepb.StatusJoinMessage{
-		Msg: &splitterprivatepb.StatusJoinMessage_Status{
-			Status: UnwrapStatusMessage(m),
-		},
-	})
+func (r StatusRequest) Service() (model.QualifiedServiceName, error) {
+	return model.ParseQualifiedServiceName(r.pb.GetService())
 }
 
-func (m StatusJoinMessage) IsSession() bool {
-	return m.pb.GetSession() != nil
-}
-
-func (m StatusJoinMessage) Session() (session.Message, bool) {
-	return session.WrapMessage(m.pb.GetSession()), m.IsSession()
-}
-
-func (m StatusJoinMessage) IsStatus() bool {
-	return m.pb.GetStatus() != nil
-}
-
-func (m StatusJoinMessage) Status() (StatusMessage, bool) {
-	return WrapStatusMessage(m.pb.GetStatus()), m.IsStatus()
-}
-
-func (m StatusJoinMessage) Type() string {
-	switch {
-	case m.IsSession():
-		return "session"
-	case m.IsStatus():
-		return "status"
-	default:
-		return "unknown"
-	}
-}
-
-func (m StatusJoinMessage) String() string {
-	return protox.MarshalTextString(m.pb)
-}
-
-// StatusMessage carries service registration or a whole service status.
+// StatusMessage carries a session message, service status, or status request.
 type StatusMessage struct {
 	pb *splitterprivatepb.StatusMessage
 }
@@ -82,36 +43,52 @@ func UnwrapStatusMessage(m StatusMessage) *splitterprivatepb.StatusMessage {
 	return m.pb
 }
 
+func NewStatusSessionMessage(m session.Message) StatusMessage {
+	return WrapStatusMessage(&splitterprivatepb.StatusMessage{
+		Msg: &splitterprivatepb.StatusMessage_Session{Session: session.UnwrapMessage(m)},
+	})
+}
+
+func (m StatusMessage) IsSession() bool {
+	return m.pb.GetSession() != nil
+}
+
+func (m StatusMessage) Session() (session.Message, bool) {
+	return session.WrapMessage(m.pb.GetSession()), m.IsSession()
+}
+
 func NewStatusMessage(status core.ServiceStatus) StatusMessage {
 	return WrapStatusMessage(&splitterprivatepb.StatusMessage{
 		Msg: &splitterprivatepb.StatusMessage_Status{Status: core.UnwrapServiceStatus(status)},
 	})
 }
 
-func NewStatusRegisterMessage(service model.QualifiedServiceName) StatusMessage {
+func NewStatusRequestMessage(request StatusRequest) StatusMessage {
 	return WrapStatusMessage(&splitterprivatepb.StatusMessage{
-		Msg: &splitterprivatepb.StatusMessage_Register{Register: service.ToProto()},
+		Msg: &splitterprivatepb.StatusMessage_Request{
+			Request: UnwrapStatusRequest(request),
+		},
 	})
 }
 
-func (m StatusMessage) IsRegister() bool {
-	return m.pb.GetRegister() != nil
+func (m StatusMessage) IsRequest() bool {
+	return m.pb.GetRequest() != nil
 }
 
-func (m StatusMessage) Register() (model.QualifiedServiceName, bool) {
-	service, err := model.ParseQualifiedServiceName(m.pb.GetRegister())
-	return service, m.IsRegister() && err == nil
+func (m StatusMessage) Request() StatusRequest {
+	return WrapStatusRequest(m.pb.GetRequest())
 }
 
 func (m StatusMessage) IsStatus() bool {
-	_, ok := m.pb.GetMsg().(*splitterprivatepb.StatusMessage_Status)
-	return ok
+	return m.pb.GetStatus() != nil
 }
 
 func (m StatusMessage) Type() string {
 	switch {
-	case m.IsRegister():
-		return "register"
+	case m.IsSession():
+		return "session"
+	case m.IsRequest():
+		return "request"
 	case m.IsStatus():
 		return "status"
 	default:

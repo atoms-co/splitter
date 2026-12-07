@@ -37,10 +37,10 @@ func (l *StatusLeaderService) Join(server splitterprivatepb.StatusLeaderService_
 	wctx, cancel := contextx.WithQuitCancel(server.Context(), quit.Closed())
 	defer cancel()
 
-	err := grpcx.Receive(wctx, server, func(ctx context.Context, in <-chan *splitterprivatepb.StatusJoinMessage) (<-chan *splitterprivatepb.StatusJoinMessage, error) {
+	err := grpcx.Receive(wctx, server, func(ctx context.Context, in <-chan *splitterprivatepb.StatusMessage) (<-chan *splitterprivatepb.StatusMessage, error) {
 		// Read session initialization message
-		establish, err := session.ReadEstablish(in, func(m *splitterprivatepb.StatusJoinMessage) (session.Message, bool) {
-			return status.WrapStatusJoinMessage(m).Session()
+		establish, err := session.ReadEstablish(in, func(m *splitterprivatepb.StatusMessage) (session.Message, bool) {
+			return status.WrapStatusMessage(m).Session()
 		})
 		if err != nil {
 			return nil, fmt.Errorf("establish status session: %v: %w", err, model.ErrInvalid)
@@ -51,17 +51,17 @@ func (l *StatusLeaderService) Join(server splitterprivatepb.StatusLeaderService_
 		sess, out, established := session.NewServer(ctx, l.self, establish)
 		iox.WhenClosed(sess, quit)
 
-		ch := chanx.MapIf(in, func(pb *splitterprivatepb.StatusJoinMessage) (status.StatusMessage, bool) {
-			m := status.WrapStatusJoinMessage(pb)
+		ch := chanx.MapIf(in, func(pb *splitterprivatepb.StatusMessage) (status.StatusMessage, bool) {
+			m := status.WrapStatusMessage(pb)
 			if message, ok := m.Session(); ok {
 				sess.Observe(ctx, message)
 				return status.StatusMessage{}, false
 			}
-			return m.Status()
+			return m, m.IsRequest() || m.IsStatus()
 		})
 
 		// Send established message to the coordinator
-		if err := server.Send(status.UnwrapStatusJoinMessage(status.NewStatusJoinSessionMessage(established))); err != nil {
+		if err := server.Send(status.UnwrapStatusMessage(status.NewStatusSessionMessage(established))); err != nil {
 			return nil, fmt.Errorf("send status session established: %w", err)
 		}
 
@@ -73,8 +73,8 @@ func (l *StatusLeaderService) Join(server splitterprivatepb.StatusLeaderService_
 			return nil, err
 		}
 
-		joined := session.Receive(sess, chanx.Map(resp, status.NewStatusJoinStatusMessage), out, status.NewStatusJoinSessionMessage)
-		return chanx.Map(joined, status.UnwrapStatusJoinMessage), nil
+		joined := session.Receive(sess, resp, out, status.NewStatusSessionMessage)
+		return chanx.Map(joined, status.UnwrapStatusMessage), nil
 	})
 	return model.ToGRPCError(err)
 }

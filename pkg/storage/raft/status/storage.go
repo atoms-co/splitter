@@ -57,6 +57,11 @@ func (s *Storage) Write(ctx context.Context, status core.ServiceStatus) (err err
 		return ErrNotLeader
 	}
 
+	service := status.Load().Service()
+	if service == (model.QualifiedServiceName{}) {
+		return fmt.Errorf("missing service name in status report: %w", model.ErrInvalid)
+	}
+
 	data, err := protox.Marshal(core.UnwrapServiceStatus(status))
 	if err != nil {
 		return fmt.Errorf("encode service status: %w", err)
@@ -73,7 +78,7 @@ func (s *Storage) Write(ctx context.Context, status core.ServiceStatus) (err err
 	defer func() {
 		applyLatency.Observe(ctx, time.Since(start), core.ResultErrorTag(err))
 		if err != nil {
-			log.Errorf(ctx, "Failed to write status for %v: %v", status.Load().Service(), err)
+			log.Errorf(ctx, "Failed to write status for %v: %v", service, err)
 		}
 	}()
 

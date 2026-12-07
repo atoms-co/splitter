@@ -18,30 +18,55 @@ import (
 	raftstatus "go.atoms.co/splitter/pkg/storage/raft/status"
 )
 
-func TestLeaderRegistrationAndReports(t *testing.T) {
+func TestLeaderJoinMultipleServices(t *testing.T) {
 	store := newTestStore(t)
-	initial := leaderTestStatus(false)
-	require.NoError(t, store.Write(t.Context(), initial))
 	l := NewLeader(t.Context(), store)
 	t.Cleanup(l.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	in := make(chan StatusMessage, 1)
-	in <- NewStatusRegisterMessage(initial.Load().Service())
+	in := make(chan StatusMessage)
 	out, err := l.Join(ctx, session.NewID(), in)
 	require.NoError(t, err)
-	select {
-	case message := <-out:
-		require.True(t, initial.Equal(message.Status()))
-	case <-ctx.Done():
-		t.Fatal("missing initial status")
+
+	send := func(message StatusMessage) {
+		t.Helper()
+		select {
+		case in <- message:
+		case <-ctx.Done():
+			t.Fatal("status session did not accept a message")
+		}
 	}
-	updated := leaderTestStatus(true)
-	in <- NewStatusMessage(updated)
-	require.Eventually(t, func() bool {
-		value, err := store.Read(ctx, updated.Load().Service())
-		return err == nil && updated.Equal(value)
-	}, time.Second, time.Millisecond)
+	lookup := func(service model.QualifiedServiceName) core.ServiceStatus {
+		t.Helper()
+		send(NewStatusRequestMessage(NewStatusRequest(service)))
+		select {
+		case reply, ok := <-out:
+			require.True(t, ok, "status session closed before replying")
+			require.True(t, reply.IsStatus())
+			require.Equal(t, service, reply.Status().Load().Service())
+			return reply.Status()
+		case <-ctx.Done():
+			t.Fatal("missing status response")
+			return core.ServiceStatus{}
+		}
+	}
+
+	first := model.QualifiedServiceName{Tenant: "tenant", Service: "first"}
+	second := model.QualifiedServiceName{Tenant: "tenant", Service: "second"}
+	firstStatus := leaderTestStatus(first)
+	send(NewStatusMessage(firstStatus))
+
+	empty := lookup(second)
+	require.True(t, core.NewServiceStatus(core.NewServiceLoadInfo(second, nil)).Equal(empty))
+	stored, err := store.Read(ctx, second)
+	require.NoError(t, err)
+	require.Nil(t, core.UnwrapServiceStatus(stored))
+
+	secondStatus := leaderTestStatus(second)
+	send(NewStatusMessage(secondStatus))
+	require.True(t, firstStatus.Equal(lookup(first)))
+	require.True(t, secondStatus.Equal(lookup(second)))
+
 	l.Close()
 	select {
 	case _, ok := <-out:
@@ -51,39 +76,20 @@ func TestLeaderRegistrationAndReports(t *testing.T) {
 	}
 }
 
-func TestLeaderRejectsMissingRegistration(t *testing.T) {
-	l := NewLeader(t.Context(), newTestStore(t))
-	t.Cleanup(l.Close)
-	in := make(chan StatusMessage, 1)
-	in <- NewStatusMessage(leaderTestStatus(false))
-	_, err := l.Join(t.Context(), session.NewID(), in)
-	require.ErrorIs(t, err, model.ErrInvalid)
-}
-
-func TestLeaderRejectsReportForAnotherService(t *testing.T) {
+func TestLeaderRejectsReportWithoutService(t *testing.T) {
 	l := NewLeader(t.Context(), newTestStore(t))
 	t.Cleanup(l.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	value := leaderTestStatus(false)
-	other := value.Load().Service()
-	other.Service = "other"
 	in := make(chan StatusMessage, 1)
-	in <- NewStatusRegisterMessage(other)
+	in <- NewStatusMessage(core.NewServiceStatus(core.NewServiceLoadInfo(model.QualifiedServiceName{}, nil)))
 	out, err := l.Join(ctx, session.NewID(), in)
 	require.NoError(t, err)
-	select {
-	case message := <-out:
-		require.True(t, message.IsStatus(), "no history still produces a status response")
-	case <-ctx.Done():
-		t.Fatal("missing initial response")
-	}
-	in <- NewStatusMessage(value)
 	select {
 	case _, ok := <-out:
 		require.False(t, ok)
 	case <-ctx.Done():
-		t.Fatal("wrong-service report did not close the session")
+		t.Fatal("invalid report did not close the session")
 	}
 }
 
@@ -109,11 +115,7 @@ func newTestStore(t *testing.T) *raftstatus.Storage {
 	return raftstatus.NewStorage(config.LocalID, node, fsm)
 }
 
-func leaderTestStatus(large bool) core.ServiceStatus {
-	name := model.QualifiedServiceName{Tenant: "tenant", Service: "service"}
-	var domains []core.DomainLoadInfo
-	if large {
-		domains = append(domains, core.NewDomainLoadInfo(model.DomainName(strings.Repeat("x", 2*raftchunking.ChunkSize)), core.DomainTrackerSnapshot{}, nil))
-	}
-	return core.NewServiceStatus(core.NewServiceLoadInfo(name, domains))
+func leaderTestStatus(service model.QualifiedServiceName) core.ServiceStatus {
+	domain := core.NewDomainLoadInfo(model.DomainName(strings.Repeat("x", 2*raftchunking.ChunkSize)), core.DomainTrackerSnapshot{}, nil)
+	return core.NewServiceStatus(core.NewServiceLoadInfo(service, []core.DomainLoadInfo{domain}))
 }

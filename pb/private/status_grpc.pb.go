@@ -26,7 +26,7 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type StatusLeaderServiceClient interface {
-	Join(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StatusJoinMessage, StatusJoinMessage], error)
+	Join(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StatusMessage, StatusMessage], error)
 }
 
 type statusLeaderServiceClient struct {
@@ -37,24 +37,24 @@ func NewStatusLeaderServiceClient(cc grpc.ClientConnInterface) StatusLeaderServi
 	return &statusLeaderServiceClient{cc}
 }
 
-func (c *statusLeaderServiceClient) Join(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StatusJoinMessage, StatusJoinMessage], error) {
+func (c *statusLeaderServiceClient) Join(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StatusMessage, StatusMessage], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &StatusLeaderService_ServiceDesc.Streams[0], StatusLeaderService_Join_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
-	x := &grpc.GenericClientStream[StatusJoinMessage, StatusJoinMessage]{ClientStream: stream}
+	x := &grpc.GenericClientStream[StatusMessage, StatusMessage]{ClientStream: stream}
 	return x, nil
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type StatusLeaderService_JoinClient = grpc.BidiStreamingClient[StatusJoinMessage, StatusJoinMessage]
+type StatusLeaderService_JoinClient = grpc.BidiStreamingClient[StatusMessage, StatusMessage]
 
 // StatusLeaderServiceServer is the server API for StatusLeaderService service.
 // All implementations should embed UnimplementedStatusLeaderServiceServer
 // for forward compatibility.
 type StatusLeaderServiceServer interface {
-	Join(grpc.BidiStreamingServer[StatusJoinMessage, StatusJoinMessage]) error
+	Join(grpc.BidiStreamingServer[StatusMessage, StatusMessage]) error
 }
 
 // UnimplementedStatusLeaderServiceServer should be embedded to have
@@ -64,7 +64,7 @@ type StatusLeaderServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedStatusLeaderServiceServer struct{}
 
-func (UnimplementedStatusLeaderServiceServer) Join(grpc.BidiStreamingServer[StatusJoinMessage, StatusJoinMessage]) error {
+func (UnimplementedStatusLeaderServiceServer) Join(grpc.BidiStreamingServer[StatusMessage, StatusMessage]) error {
 	return status.Errorf(codes.Unimplemented, "method Join not implemented")
 }
 func (UnimplementedStatusLeaderServiceServer) testEmbeddedByValue() {}
@@ -88,11 +88,11 @@ func RegisterStatusLeaderServiceServer(s grpc.ServiceRegistrar, srv StatusLeader
 }
 
 func _StatusLeaderService_Join_Handler(srv interface{}, stream grpc.ServerStream) error {
-	return srv.(StatusLeaderServiceServer).Join(&grpc.GenericServerStream[StatusJoinMessage, StatusJoinMessage]{ServerStream: stream})
+	return srv.(StatusLeaderServiceServer).Join(&grpc.GenericServerStream[StatusMessage, StatusMessage]{ServerStream: stream})
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type StatusLeaderService_JoinServer = grpc.BidiStreamingServer[StatusJoinMessage, StatusJoinMessage]
+type StatusLeaderService_JoinServer = grpc.BidiStreamingServer[StatusMessage, StatusMessage]
 
 // StatusLeaderService_ServiceDesc is the grpc.ServiceDesc for StatusLeaderService service.
 // It's only intended for direct use with grpc.RegisterService,

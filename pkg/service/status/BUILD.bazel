@@ -22,8 +22,6 @@ go_library(
         "@co_atoms_go_lib//net/grpcx",
         "@co_atoms_go_lib//syncx",
         "@co_atoms_go_lib_net_session//go/session",
-        "@org_golang_google_grpc//codes",
-        "@org_golang_google_grpc//status",
     ],
 )
 
