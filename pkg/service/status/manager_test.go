@@ -36,7 +36,7 @@ func TestManagerLeadershipTransitions(t *testing.T) {
 			return make(chan StatusMessage), nil
 		}}
 	})
-	t.Cleanup(m.Close)
+	t.Cleanup(func() { close(directives) })
 	ctx := t.Context()
 	_, err := m.Join(ctx, session.NewID(), nil)
 	require.ErrorIs(t, err, model.ErrNotOwned)
@@ -50,9 +50,10 @@ func TestManagerLeadershipTransitions(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("local leader was not created")
 	}
-	require.Eventually(t, func() bool { _, ok := m.tryLocal(); return ok }, time.Second, time.Millisecond)
-	_, err = m.Join(ctx, session.NewID(), nil)
-	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		_, err := m.Join(ctx, session.NewID(), nil)
+		return err == nil
+	}, time.Second, time.Millisecond)
 	require.Equal(t, int32(1), joins.Load())
 
 	directives <- leader.Directive{Type: leader.Follow, ID: "remote", Endpoint: "127.0.0.1:1"}
@@ -69,7 +70,7 @@ func TestManagerLeadershipTransitions(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("local leader was not recreated")
 	}
-	m.Close()
+	m.Drain(0)
 	require.Eventually(t, local.IsClosed, time.Second, time.Millisecond)
 }
 

@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"go.atoms.co/splitter/pkg/service/status"
 	"go.uber.org/multierr"
 	"google.golang.org/grpc"
 
@@ -27,6 +26,7 @@ import (
 	"go.atoms.co/splitter/pkg/service/coordinator"
 	"go.atoms.co/splitter/pkg/service/frontend"
 	"go.atoms.co/splitter/pkg/service/leader"
+	"go.atoms.co/splitter/pkg/service/status"
 	"go.atoms.co/splitter/pkg/service/worker"
 )
 
@@ -134,14 +134,14 @@ func New(ctx context.Context, loc location.Location, endpoint string, cluster cl
 			defer sess.Close()
 			wctx, _ := contextx.WithQuitCancel(ctx, sess.Closed()) // cancel context if session client closes
 
-			return grpcx.Connect(wctx, client.Join, func(ctx context.Context, in <-chan *splitterprivatepb.StatusJoinMessage) (<-chan *splitterprivatepb.StatusJoinMessage, error) {
-				ch := chanx.MapIf(in, func(pb *splitterprivatepb.StatusJoinMessage) (status.StatusMessage, bool) {
-					m := status.WrapStatusJoinMessage(pb)
+			return grpcx.Connect(wctx, client.Join, func(ctx context.Context, in <-chan *splitterprivatepb.StatusMessage) (<-chan *splitterprivatepb.StatusMessage, error) {
+				ch := chanx.MapIf(in, func(pb *splitterprivatepb.StatusMessage) (status.StatusMessage, bool) {
+					m := status.WrapStatusMessage(pb)
 					if message, ok := m.Session(); ok {
 						sess.Observe(ctx, message)
 						return status.StatusMessage{}, false
 					}
-					return m.Status()
+					return m, m.IsStatus()
 				})
 
 				resp, err := handler(ctx, ch)
@@ -149,8 +149,8 @@ func New(ctx context.Context, loc location.Location, endpoint string, cluster cl
 					return nil, model.ToGRPCError(err)
 				}
 
-				joined := session.Connect(sess, establish, chanx.Map(resp, status.NewStatusJoinStatusMessage), out, status.NewStatusJoinSessionMessage)
-				return chanx.Map(joined, status.UnwrapStatusJoinMessage), nil
+				joined := session.Connect(sess, establish, resp, out, status.NewStatusSessionMessage)
+				return chanx.Map(joined, status.UnwrapStatusMessage), nil
 			})
 		}
 		workerOpts = append(workerOpts, worker.WithJoinStatusFn(joinStatusFn))

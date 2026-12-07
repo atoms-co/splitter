@@ -19,13 +19,13 @@ import (
 	"go.atoms.co/lib/syncx"
 	"go.atoms.co/lib/timex"
 	"go.atoms.co/slicex"
-	"go.atoms.co/splitter/pkg/service/status"
 
 	splitterprivatepb "go.atoms.co/splitter/pb/private"
 	"go.atoms.co/splitter/pkg/core"
 	"go.atoms.co/splitter/pkg/model"
 	"go.atoms.co/splitter/pkg/service/coordinator"
 	"go.atoms.co/splitter/pkg/service/leader"
+	"go.atoms.co/splitter/pkg/service/status"
 )
 
 const (
