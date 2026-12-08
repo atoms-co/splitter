@@ -588,6 +588,11 @@ func (w *worker) handleWorkerMessage(ctx context.Context, msg leader.WorkerMessa
 			log.Infof(ctx, "Revoking grant %v, ttl=%v", g, ttl)
 
 			grant.Coordinator.Drain(time.Until(ttl))
+
+			if w.services[grant.Grant.Service()] == gid {
+				delete(w.pendingStatusLookups, grant.Grant.Service())
+				delete(w.statusChannels, grant.Grant.Service())
+			}
 		}
 
 	case msg.IsLeaseUpdate():
@@ -687,6 +692,7 @@ func (w *worker) handleStatusMessage(ctx context.Context, msg status.StatusMessa
 	case statusIn <- msg.Status():
 		// only send service status to the coordinator once to avoid resetting load tracker
 		close(statusIn)
+		delete(w.pendingStatusLookups, service)
 		delete(w.statusChannels, service)
 	case <-ticker.C:
 		// Should not happen, only one message will be sent to statusIn.
@@ -727,6 +733,8 @@ func (w *worker) removeGrant(ctx context.Context, gid core.GrantID) {
 	delete(w.grants, gid)
 	if w.services[grant.Grant.Service()] == gid {
 		delete(w.services, grant.Grant.Service()) // delete service tracking if not replaced by new grant
+		delete(w.pendingStatusLookups, grant.Grant.Service())
+		delete(w.statusChannels, grant.Grant.Service())
 	}
 
 	log.Infof(ctx, "Worker %v removed grant %v", w.self, grant)
