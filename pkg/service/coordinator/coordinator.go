@@ -600,15 +600,14 @@ func (c *coordinator) restoreLoadTrackers(ctx context.Context, now time.Time, st
 		return
 	}
 
-	restored, err := restoreServiceLoadTracker(now, status.Load(), serviceTrackerPercentile)
+	resetActive := !hasSnapshot
+	serviceTracker, err := restoreServiceLoadTracker(now, status.Load(), serviceTrackerPercentile)
 	if err != nil {
 		log.Warnf(ctx, "Failed to restore service load tracker for service %v, err=%v", c.name, err)
-		return
-	}
-
-	newTracker := &loadTracker{
-		service: restored,
-		domains: make(map[model.QualifiedDomainName]*domainLoadTracker),
+		c.tracker.service = newServiceLoadTracker(now, serviceTrackerPercentile)
+		resetActive = true
+	} else {
+		c.tracker.service = serviceTracker
 	}
 
 	for _, info := range status.Load().Domains() {
@@ -617,13 +616,15 @@ func (c *coordinator) restoreLoadTrackers(ctx context.Context, now time.Time, st
 			log.Warnf(ctx, "Failed to restore domain load tracker of domain %s for service %v, err=%v", info.DomainName(), c.name, err)
 			continue
 		}
-		name := model.QualifiedDomainName{Service: c.name, Domain: info.DomainName()}
-		if _, ok := c.cache.Domain(name); ok {
-			newTracker.domains[name] = tracker
+		qdn := model.QualifiedDomainName{Service: c.name, Domain: info.DomainName()}
+		if _, ok := c.cache.Domain(qdn); ok {
+			c.tracker.domains[qdn] = tracker
 		}
 	}
 
-	c.tracker = newTracker
+	if resetActive {
+		c.tracker.resetActive(now, serviceTrackerPercentile)
+	}
 }
 
 func (c *coordinator) process(ctx context.Context, updates <-chan core.Update) {

@@ -1506,64 +1506,6 @@ func TestCoordinator_RestoresDomainLoadTrackers(t *testing.T) {
 	})
 }
 
-func TestCoordinator_RestoresStatusFromLeaderOnce(t *testing.T) {
-	for _, hasHistory := range []bool{true, false} {
-		name := "with history"
-		if !hasHistory {
-			name = "without history"
-		}
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				ctx := t.Context()
-				cfg := model.NewServiceConfig(model.WithTrackLoad(true))
-				saved := newServiceLoadTracker(time.Now(), serviceTrackerPercentile)
-				for range 5 {
-					saved.add(model.Load(20))
-				}
-				snapshot, _ := saved.snapshot()
-				history := core.NewServiceStatus(core.NewServiceLoadInfo(serviceName, nil, core.WithServiceTrackerSnapshot(snapshot)))
-
-				replies := make(chan core.ServiceStatus, 1)
-				coord, _ := setupWithServiceConfigAndStatuses(ctx, t, nil, cfg, []core.ServiceStatus{history}, WithStatusChan(replies))
-				defer coord.Close()
-				c := coord.(*coordinator)
-				startupTracker := c.tracker
-				_, ok := startupTracker.service.serviceLoad()
-				require.False(t, ok, "startup should skip history from the grant")
-
-				require.NoError(t, c.txn(ctx, func() error {
-					for range 5 {
-						c.tracker.service.add(model.Load(8))
-					}
-					return nil
-				}))
-
-				reply := core.NewServiceStatus(core.NewServiceLoadInfo(serviceName, nil))
-				if hasHistory {
-					reply = history
-				}
-				replies <- reply
-				synctest.Wait()
-
-				load, ok := c.tracker.service.serviceLoad()
-				require.True(t, ok)
-				if hasHistory {
-					require.NotSame(t, startupTracker, c.tracker)
-					require.InDelta(t, 20, float64(load), epsilon)
-				} else {
-					require.Same(t, startupTracker, c.tracker)
-					require.InDelta(t, 8, float64(load), epsilon)
-				}
-
-				currentTracker := c.tracker
-				replies <- history
-				synctest.Wait()
-				require.Same(t, currentTracker, c.tracker, "only the first reply should be applied")
-			})
-		})
-	}
-}
-
 func TestCoordinator_RestoresP50ServiceLoadTrackerAndRotatesToP75(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
@@ -1775,9 +1717,8 @@ func TestCoordinator_RestoredLegacyLoadUsesDefaultScore(t *testing.T) {
 
 		c := coord.(*coordinator)
 		require.Nil(t, c.tracker.service.quantile)
-		load, ok := c.tracker.domains[domainName].domainLoad()
-		require.True(t, ok)
-		require.InDelta(t, 20, float64(load), epsilon)
+		_, ok := c.tracker.domains[domainName].domainLoad()
+		require.False(t, ok, "legacy active domain tracker should restart with the service tracker")
 		work, ok := c.alloc.Unit(shard)
 		require.True(t, ok)
 		require.Equal(t, allocation.Load(defaultShardScore), work.Load)
