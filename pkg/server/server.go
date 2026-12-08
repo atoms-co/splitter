@@ -26,12 +26,14 @@ import (
 	"go.atoms.co/splitter/pkg/service/coordinator"
 	"go.atoms.co/splitter/pkg/service/frontend"
 	"go.atoms.co/splitter/pkg/service/leader"
+	"go.atoms.co/splitter/pkg/service/status"
 	"go.atoms.co/splitter/pkg/service/worker"
 )
 
 type options struct {
 	fastActivation bool
 	refreshDelay   *time.Duration
+	statusManager  status.Manager
 }
 
 // Option is a server option.
@@ -50,15 +52,22 @@ func WithAllocationRefreshDelay(delay time.Duration) Option {
 	}
 }
 
+func WithStastusManager(manager status.Manager) Option {
+	return func(c *options) {
+		c.statusManager = manager
+	}
+}
+
 // Server holds all service components.
 type Server struct {
 	loc location.Location
 
-	cluster  cluster.Cluster
-	worker   worker.Worker
-	consumer consumer.Consumer
-	manager  leader.Manager
-	resolver core.ServiceResolver
+	cluster       cluster.Cluster
+	worker        worker.Worker
+	consumer      consumer.Consumer
+	manager       leader.Manager
+	statusManager *status.Manager
+	resolver      core.ServiceResolver
 }
 
 func New(ctx context.Context, loc location.Location, endpoint string, cluster cluster.Cluster, manager leader.Manager, opts ...Option) *Server {
@@ -98,8 +107,7 @@ func New(ctx context.Context, loc location.Location, endpoint string, cluster cl
 		})
 	}
 
-	factoryFn := func(ctx context.Context, service model.QualifiedServiceName, state core.State, updates <-chan core.Update) (coordinator.Coordinator, <-chan core.ServiceStatusMessage) {
-		var copts []coordinator.Option
+	factoryFn := func(ctx context.Context, service model.QualifiedServiceName, state core.State, updates <-chan core.Update, copts ...coordinator.Option) (coordinator.Coordinator, <-chan core.ServiceStatusMessage) {
 		if opt.fastActivation {
 			copts = append(copts, coordinator.WithFastActivation())
 		}
@@ -109,7 +117,45 @@ func New(ctx context.Context, loc location.Location, endpoint string, cluster cl
 		return coordinator.New(ctx, loc, service, state, updates, copts...)
 	}
 
-	w, clusters := worker.New(loc, endpoint, joinFn, factoryFn)
+	var joinStatusFn worker.JoinStatusFn
+	workerOpts := []worker.Options{}
+	if opt.statusManager != nil {
+		statusManager := opt.statusManager
+		joinStatusFn = func(ctx context.Context, self location.Instance, handler grpcx.Handler[status.StatusMessage, status.StatusMessage]) error {
+			client, err := statusManager.Resolve(ctx)
+			if err != nil {
+				return grpcx.ShortCircuit(ctx, handler, func(ctx context.Context, in <-chan status.StatusMessage) (<-chan status.StatusMessage, error) {
+					return statusManager.Join(ctx, session.NewID(), in)
+				})
+			}
+
+			sess, establish, out := session.NewClient(ctx, self)
+			defer sess.Close()
+			wctx, _ := contextx.WithQuitCancel(ctx, sess.Closed()) // cancel context if session client closes
+
+			return grpcx.Connect(wctx, client.Join, func(ctx context.Context, in <-chan *splitterprivatepb.StatusMessage) (<-chan *splitterprivatepb.StatusMessage, error) {
+				ch := chanx.MapIf(in, func(pb *splitterprivatepb.StatusMessage) (status.StatusMessage, bool) {
+					m := status.WrapStatusMessage(pb)
+					if message, ok := m.Session(); ok {
+						sess.Observe(ctx, message)
+						return status.StatusMessage{}, false
+					}
+					return m, m.IsStatus()
+				})
+
+				resp, err := handler(ctx, ch)
+				if err != nil {
+					return nil, model.ToGRPCError(err)
+				}
+
+				joined := session.Connect(sess, establish, resp, out, status.NewStatusSessionMessage)
+				return chanx.Map(joined, status.UnwrapStatusMessage), nil
+			})
+		}
+		workerOpts = append(workerOpts, worker.WithJoinStatusFn(joinStatusFn))
+	}
+
+	w, clusters := worker.New(loc, endpoint, joinFn, factoryFn, workerOpts...)
 	resolver := core.NewServiceResolver(ctx, w.Self().ID(), clusters, grpcx.WithInsecure())
 
 	c := consumer.New(loc, w, resolver)

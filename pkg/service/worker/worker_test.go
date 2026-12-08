@@ -21,6 +21,7 @@ import (
 	"go.atoms.co/splitter/pkg/model"
 	"go.atoms.co/splitter/pkg/service/coordinator"
 	"go.atoms.co/splitter/pkg/service/leader"
+	"go.atoms.co/splitter/pkg/service/status"
 	"go.atoms.co/splitter/pkg/service/worker"
 )
 
@@ -155,6 +156,56 @@ func TestWorker(t *testing.T) {
 	})
 }
 
+func TestWorkerStatusStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		connections := make(chan *fakeCon[status.StatusMessage], 1)
+		first := newFakeCon[status.StatusMessage]()
+		connections <- first
+		joinStatus := func(ctx context.Context, _ location.Instance, handler grpcx.Handler[status.StatusMessage, status.StatusMessage]) error {
+			select {
+			case conn := <-connections:
+				return conn.connect(ctx, handler)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		d := setupWorkerTestDeps(t, worker.WithJoinStatusFn(joinStatus))
+		defer d.close()
+		<-first.Connected.Closed()
+
+		grant := core.NewGrant("grant1", service1, time.Now().Add(time.Minute), time.Now())
+		d.leaderConn.Out <- leader.NewAssign(grant, core.State{})
+		c := assertx.Element(t, d.coordinatorChan)
+		request := assertx.Element(t, first.In)
+		service, err := request.Request().Service()
+		require.NoError(t, err)
+		require.Equal(t, service1, service)
+
+		// A lookup sent without a reply must be sent again on the next stream.
+		second := newFakeCon[status.StatusMessage]()
+		connections <- second
+		first.Close()
+		<-second.Connected.Closed()
+		retry := assertx.Element(t, second.In)
+		service, err = retry.Request().Service()
+		require.NoError(t, err)
+		require.Equal(t, service1, service)
+
+		load := core.NewServiceLoadInfo(service1, nil)
+		second.Out <- status.NewStatusMessage(core.NewServiceStatus(load))
+		c.out <- core.NewServiceStatusMessage(load)
+		report := assertx.Element(t, second.In)
+		require.True(t, report.IsStatus())
+		require.True(t, core.NewServiceStatus(load).Equal(report.Status()))
+
+		select {
+		case msg := <-d.leaderConn.In:
+			t.Fatalf("unexpected control leader message after reporting status: %v", msg)
+		default:
+		}
+	})
+}
+
 type fakeCoordinator struct {
 	iox.AsyncCloser
 	t           *testing.T
@@ -244,7 +295,7 @@ type workerTestDeps struct {
 }
 
 // setupWorkerTestDeps sets up dependencies and registers a worker for worker test.
-func setupWorkerTestDeps(t *testing.T) *workerTestDeps {
+func setupWorkerTestDeps(t *testing.T, opts ...worker.Options) *workerTestDeps {
 	t.Helper()
 
 	d := &workerTestDeps{
@@ -258,14 +309,14 @@ func setupWorkerTestDeps(t *testing.T) *workerTestDeps {
 		return d.leaderConn.connect(ctx, handler)
 	}
 
-	coordFactory := func(ctx context.Context, service model.QualifiedServiceName, state core.State, updates <-chan core.Update) (coordinator.Coordinator, <-chan core.ServiceStatusMessage) {
+	coordFactory := func(ctx context.Context, service model.QualifiedServiceName, state core.State, updates <-chan core.Update, _ ...coordinator.Option) (coordinator.Coordinator, <-chan core.ServiceStatusMessage) {
 		c, out := newFakeCoordinator(service, updates)
 		d.coordinators = append(d.coordinators, c)
 		d.coordinatorChan <- c
 		return c, out
 	}
 
-	d.worker, _ = worker.New(location.New("centralus", "pod1"), "endpoint", joinFn, coordFactory)
+	d.worker, _ = worker.New(location.New("centralus", "pod1"), "endpoint", joinFn, coordFactory, opts...)
 	<-d.leaderConn.Connected.Closed()
 
 	msg := assertx.Element(t, d.leaderConn.In)
