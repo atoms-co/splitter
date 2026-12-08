@@ -42,7 +42,7 @@ type JoinFn func(ctx context.Context, self location.Instance, handler grpcx.Hand
 // JoinStatusFn is the function to join status leader
 type JoinStatusFn func(ctx context.Context, instance location.Instance, handler grpcx.Handler[status.StatusMessage, status.StatusMessage]) error
 
-type CoordinatorFactory func(ctx context.Context, service model.QualifiedServiceName, state core.State, updates <-chan core.Update) (coordinator.Coordinator, <-chan core.ServiceStatusMessage)
+type CoordinatorFactory func(ctx context.Context, service model.QualifiedServiceName, state core.State, updates <-chan core.Update, opts ...coordinator.Option) (coordinator.Coordinator, <-chan core.ServiceStatusMessage)
 
 type joinStatus struct {
 	connected time.Time
@@ -98,13 +98,15 @@ type worker struct {
 	expire chan bool
 	inject chan func()
 
-	drain iox.AsyncCloser
-
 	// status raft cluster related fields
-	joinStatusFn     JoinStatusFn // Also used as switch to tell if status cluster is enabled or not
-	statusJoinStatus *joinStatus  // connectivity status to status leader
-	statusIn         <-chan status.StatusMessage
-	statusOut        chan<- status.StatusMessage
+	statusChannels       map[model.QualifiedServiceName]chan<- core.ServiceStatus
+	pendingStatusLookups map[model.QualifiedServiceName]status.StatusMessage
+	joinStatusFn         JoinStatusFn // Also used as switch to tell if status cluster is enabled or not
+	statusJoinStatus     *joinStatus  // connectivity status to status leader
+	statusIn             <-chan status.StatusMessage
+	statusOut            chan<- status.StatusMessage
+
+	drain iox.AsyncCloser
 }
 
 func New(loc location.Location, endpoint string, joinFn JoinFn, factory CoordinatorFactory, opts ...Options) (Worker, <-chan *core.Cluster) {
@@ -130,6 +132,8 @@ func New(loc location.Location, endpoint string, joinFn JoinFn, factory Coordina
 	ctx := context.Background()
 	go w.join(ctx)
 	if w.joinStatusFn != nil {
+		w.statusChannels = map[model.QualifiedServiceName]chan<- core.ServiceStatus{}
+		w.pendingStatusLookups = map[model.QualifiedServiceName]status.StatusMessage{}
 		go w.joinStatus(ctx)
 	}
 	go w.process(ctx)
@@ -355,6 +359,9 @@ func (w *worker) lostStatusLeader(ctx context.Context) {
 	w.statusIn = make(chan status.StatusMessage)
 	w.statusOut = make(chan status.StatusMessage)
 	w.statusJoinStatus = nil
+	w.pendingStatusLookups = mapx.Map(w.statusChannels, func(k model.QualifiedServiceName, _ chan<- core.ServiceStatus) (model.QualifiedServiceName, status.StatusMessage) {
+		return k, status.NewStatusRequestMessage(status.NewStatusRequest(k))
+	})
 }
 
 func (w *worker) process(ctx context.Context) {
@@ -366,6 +373,19 @@ func (w *worker) process(ctx context.Context) {
 
 steady:
 	for {
+		var lookupChan chan<- status.StatusMessage
+		var lookupService model.QualifiedServiceName
+		var lookupRequest status.StatusMessage
+
+		if w.statusJoinStatus != nil {
+			for service, request := range w.pendingStatusLookups {
+				lookupService = service
+				lookupRequest = request
+				lookupChan = w.statusOut
+				break
+			}
+		}
+
 		select {
 		case msg, ok := <-w.in:
 			if !ok {
@@ -374,6 +394,17 @@ steady:
 				break
 			}
 			w.handleMessage(ctx, msg)
+
+		case lookupChan <- lookupRequest:
+			delete(w.pendingStatusLookups, lookupService)
+
+		case msg, ok := <-w.statusIn:
+			if !ok {
+				log.Errorf(ctx, "Status leader connection unexpectedly closed")
+				w.lostStatusLeader(ctx)
+				continue
+			}
+			w.handleStatusMessage(ctx, msg)
 
 		case <-w.expire:
 			w.checkExpiration(ctx)
@@ -469,7 +500,17 @@ func (w *worker) handleWorkerMessage(ctx context.Context, msg leader.WorkerMessa
 		}
 
 		updates := make(chan core.Update, coordinatorStateBufferLen)
-		c, cOut := w.factory(ctx, grant.Service(), state, updates)
+
+		var opts []coordinator.Option
+		if w.statusClusterEnabled() {
+			statusIn := make(chan core.ServiceStatus, 1)
+			w.statusChannels[grant.Service()] = statusIn
+			req := status.NewStatusRequestMessage(status.NewStatusRequest(grant.Service()))
+			w.pendingStatusLookups[grant.Service()] = req
+			opts = append(opts, coordinator.WithStatusChan(statusIn))
+		}
+
+		c, cOut := w.factory(ctx, grant.Service(), state, updates, opts...)
 
 		w.grants[grant.ID()] = &Grant{
 			Grant:       grant,
@@ -496,11 +537,17 @@ func (w *worker) handleWorkerMessage(ctx context.Context, msg leader.WorkerMessa
 						return
 					}
 
-					// w.out is closed and recreated when losing connection to leader.
+					// Out chan is closed and recreated when losing connection to leader.
 					// Putting below logic into transactional context to avoid race condition.
-					syncx.Txn0(ctx, w.txn, func() {
-						w.mustSend(ctx, leader.NewServiceStatus(msg2))
-					})
+					if w.statusClusterEnabled() {
+						syncx.Txn0(ctx, w.txn, func() {
+							w.trySendStatus(ctx, status.NewStatusMessage(core.NewServiceStatus(msg2.Load())))
+						})
+					} else {
+						syncx.Txn0(ctx, w.txn, func() {
+							w.mustSend(ctx, leader.NewServiceStatus(msg2))
+						})
+					}
 
 				case <-c.Closed():
 					return
@@ -625,6 +672,28 @@ func (w *worker) handleClusterMessage(ctx context.Context, msg leader.ClusterMes
 	w.clusters <- w.cluster
 }
 
+func (w *worker) handleStatusMessage(ctx context.Context, msg status.StatusMessage) {
+	service := msg.Status().Load().Service()
+	statusIn, ok := w.statusChannels[service]
+	if !ok {
+		log.Infof(ctx, "Status chan for service %v does not exist.", service)
+		return
+	}
+
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
+	select {
+	case statusIn <- msg.Status():
+		// only send service status to the coordinator once to avoid resetting load tracker
+		close(statusIn)
+		delete(w.statusChannels, service)
+	case <-ticker.C:
+		// Should not happen, only one message will be sent to statusIn.
+		log.Warnf(ctx, "Status chan for service %v is full", service)
+	}
+}
+
 func (w *worker) emitExpirationCheck() {
 	select {
 	case w.expire <- true:
@@ -710,6 +779,25 @@ func (w *worker) mustSend(ctx context.Context, msg leader.Message) {
 		log.Errorf(ctx, "Internal: leader connection stuck. Disconnecting")
 		w.lostLeader(ctx)
 	}
+}
+
+func (w *worker) trySendStatus(ctx context.Context, status status.StatusMessage) bool {
+	if w.statusJoinStatus == nil {
+		return false // ok: disconnected
+	}
+
+	select {
+	case w.statusOut <- status:
+		return true
+	default:
+		log.Errorf(ctx, "Internal: status leader connection stuck. Disconnecting")
+		w.lostStatusLeader(ctx)
+		return false
+	}
+}
+
+func (w *worker) statusClusterEnabled() bool {
+	return w.joinStatusFn != nil
 }
 
 // Txn is a helper that constructs a syncx.TxnFn with the project specific error codes and injection channels

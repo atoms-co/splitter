@@ -107,8 +107,7 @@ func New(ctx context.Context, loc location.Location, endpoint string, cluster cl
 		})
 	}
 
-	factoryFn := func(ctx context.Context, service model.QualifiedServiceName, state core.State, updates <-chan core.Update) (coordinator.Coordinator, <-chan core.ServiceStatusMessage) {
-		var copts []coordinator.Option
+	factoryFn := func(ctx context.Context, service model.QualifiedServiceName, state core.State, updates <-chan core.Update, copts ...coordinator.Option) (coordinator.Coordinator, <-chan core.ServiceStatusMessage) {
 		if opt.fastActivation {
 			copts = append(copts, coordinator.WithFastActivation())
 		}

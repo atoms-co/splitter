@@ -22,7 +22,6 @@ import (
 	"go.atoms.co/lib/syncx"
 	"go.atoms.co/lib/workqueue"
 	"go.atoms.co/slicex"
-
 	splitterpb "go.atoms.co/splitter/pb"
 	splitterprivatepb "go.atoms.co/splitter/pb/private"
 	"go.atoms.co/splitter/pkg/allocation"
@@ -131,6 +130,12 @@ func WithRefreshDelay(delay time.Duration) Option {
 	}
 }
 
+func WithStatusChan(ch <-chan core.ServiceStatus) Option {
+	return func(c *coordinator) {
+		c.statusIn = ch
+	}
+}
+
 // coordinator is responsible for managing a single service. It accepts incoming connections from consumers and
 // distributes work among the consumers by assigning shards with leases.
 type coordinator struct {
@@ -155,7 +160,8 @@ type coordinator struct {
 	messages  chan *sessionx.Message[model.ConsumerMessage]
 	out       chan core.ServiceStatusMessage
 
-	tracker *loadTracker
+	tracker  *loadTracker
+	statusIn <-chan core.ServiceStatus
 
 	inject        chan func()
 	grantLogQueue *workqueue.WorkQueue
@@ -552,7 +558,9 @@ func (c *coordinator) init(ctx context.Context, state core.State, updates <-chan
 	}
 
 	now := time.Now()
-	c.restoreLoadTrackers(ctx, now)
+	if status, ok := c.cache.ServiceStatus(c.name); ok && c.statusIn == nil {
+		c.restoreLoadTrackers(ctx, now, status)
+	}
 
 	c.alloc = newAllocation(c.self.ID(), tenant, info, c.cache.Placements(c.name.Tenant), c.tracker, now.Add(delay))
 	c.noLb = c.findUnitDomains()
@@ -580,24 +588,27 @@ func (c *coordinator) init(ctx context.Context, state core.State, updates <-chan
 	log.Infof(ctx, "Coordinator %v/%v closed", c.name, c.self)
 }
 
-func (c *coordinator) restoreLoadTrackers(ctx context.Context, now time.Time) {
-	service, ok := c.cache.Service(c.name)
-	if !ok || !service.Service().Config().TrackLoad() {
+func (c *coordinator) restoreLoadTrackers(ctx context.Context, now time.Time, status core.ServiceStatus) {
+	load := status.Load()
+	if !c.info.Service().Config().TrackLoad() {
 		return
 	}
 
-	status, ok := c.cache.ServiceStatus(c.name)
-	if !ok {
+	domains := load.Domains()
+	hasSnapshot := load.HasTrackerSnapshot()
+	if !hasSnapshot && len(domains) == 0 {
 		return
 	}
-	resetActive := !status.Load().HasTrackerSnapshot()
-	serviceTracker, err := restoreServiceLoadTracker(now, status.Load(), serviceTrackerPercentile)
+
+	restored, err := restoreServiceLoadTracker(now, status.Load(), serviceTrackerPercentile)
 	if err != nil {
 		log.Warnf(ctx, "Failed to restore service load tracker for service %v, err=%v", c.name, err)
-		c.tracker.service = newServiceLoadTracker(now, serviceTrackerPercentile)
-		resetActive = true
-	} else {
-		c.tracker.service = serviceTracker
+		return
+	}
+
+	newTracker := &loadTracker{
+		service: restored,
+		domains: make(map[model.QualifiedDomainName]*domainLoadTracker),
 	}
 
 	for _, info := range status.Load().Domains() {
@@ -606,14 +617,13 @@ func (c *coordinator) restoreLoadTrackers(ctx context.Context, now time.Time) {
 			log.Warnf(ctx, "Failed to restore domain load tracker of domain %s for service %v, err=%v", info.DomainName(), c.name, err)
 			continue
 		}
-		qdn := model.QualifiedDomainName{Service: c.name, Domain: info.DomainName()}
-		if _, ok := c.cache.Domain(qdn); ok {
-			c.tracker.domains[qdn] = tracker
+		name := model.QualifiedDomainName{Service: c.name, Domain: info.DomainName()}
+		if _, ok := c.cache.Domain(name); ok {
+			newTracker.domains[name] = tracker
 		}
 	}
-	if resetActive {
-		c.tracker.resetActive(now, serviceTrackerPercentile)
-	}
+
+	c.tracker = newTracker
 }
 
 func (c *coordinator) process(ctx context.Context, updates <-chan core.Update) {
@@ -771,6 +781,11 @@ steady:
 			}
 
 			c.recordActionLatency(ctx, "tick/cluster", now)
+
+		case status := <-c.statusIn:
+			c.restoreLoadTrackers(ctx, time.Now(), status)
+			// read status from status leader only once
+			c.statusIn = nil
 
 		case fn := <-c.inject:
 			fn()
