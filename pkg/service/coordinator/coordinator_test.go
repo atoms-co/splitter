@@ -889,6 +889,62 @@ func TestCoordinator_RelinquishGrant(t *testing.T) {
 	})
 }
 
+func TestCoordinator_ReleasesBatchBroadcasts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+
+		const shards = 32
+		domain, err := model.NewDomain(domainName, model.Global, time.Now(), model.WithDomainConfig(
+			model.NewDomainConfig(model.WithDomainShardingPolicy(model.NewShardingPolicy(shards)))))
+		require.NoError(t, err)
+
+		coord, _ := setup(ctx, t, []model.Domain{domain}, WithFastActivation())
+
+		w := model.NewInstance(location.NewInstance(location.New("centralus", "pod1")), "endpoint1")
+		in := make(chan model.ConsumerMessage, 1)
+		in <- newRegister(w, serviceName, nil, nil)
+		out, err := coord.Connect(ctx, session.NewID(), location.NewInstance(location.New("centralus", "splitter1")), in)
+		require.NoError(t, err)
+		for range shards {
+			readFn(t, out, isAssign)
+		}
+
+		w2 := model.NewInstance(location.NewInstance(location.New("centralus", "pod2")), "endpoint2")
+		in2 := make(chan model.ConsumerMessage, 1)
+		in2 <- newRegister(w2, serviceName, nil, nil)
+		out2, err := coord.Connect(ctx, session.NewID(), location.NewInstance(location.New("centralus", "splitter1")), in2)
+		require.NoError(t, err)
+
+		in <- model.NewDeregister()
+		revoke := readFn(t, out, isRevoke)
+		require.Len(t, revoke.Grants(), shards)
+
+		time.Sleep(time.Second)
+		assertx.Drain(out2)
+
+		// A draining consumer releases its grants one message at a time.
+		for _, g := range revoke.Grants() {
+			in <- model.NewReleased(g)
+		}
+		time.Sleep(time.Second)
+
+		var promoted, changes int
+		for _, msg := range assertx.Drain(out2) {
+			if p, ok := isPromote(msg); ok {
+				promoted += len(p.Grants())
+			}
+			if _, ok := isClusterChange(msg); ok {
+				changes++
+			}
+		}
+		assert.Equal(t, shards, promoted)
+		assert.LessOrEqual(t, changes, 3, "releases are broadcast per cluster tick, not per message")
+
+		coord.Close()
+		assertx.Closed(t, out2)
+	})
+}
+
 func TestCoordinator_CustomShards(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()

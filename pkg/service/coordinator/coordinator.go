@@ -1091,10 +1091,10 @@ func (c *coordinator) handleReleased(ctx context.Context, s *consumerSession, re
 		c.alloc.Remove(s.consumer.ID())
 	}
 
-	// (2) Promote grants, if any
+	// (2) Promote grants, if any. The cluster change is broadcast on the next cluster tick, so a burst of
+	// releases from a draining consumer produces one broadcast rather than one per message.
 
 	c.promote(ctx, promoted...)
-	c.broadcast(ctx)
 }
 
 func (c *coordinator) handleUpdate(ctx context.Context, s *consumerSession, update model.UpdateMessage) {
