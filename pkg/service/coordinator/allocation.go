@@ -471,12 +471,16 @@ func toGrant(g Grant) model.Grant {
 }
 
 func fromGrant(consumer *Consumer) func(g model.Grant) (Grant, error) {
+	return fromWorkerGrant(consumer.ID())
+}
+
+func fromWorkerGrant(worker model.InstanceID) func(g model.Grant) (Grant, error) {
 	return func(g model.Grant) (Grant, error) {
 		state, mod, ok := fromGrantState(g.State())
 		if !ok {
 			return Grant{}, fmt.Errorf("internal: unknown grant state: %v", g.State())
 		}
-		return allocation.NewGrant(g.ID(), state, mod, g.Shard(), consumer.ID(), g.Assigned(), g.Lease()), nil
+		return allocation.NewGrant(g.ID(), state, mod, g.Shard(), worker, g.Assigned(), g.Lease()), nil
 	}
 }
 

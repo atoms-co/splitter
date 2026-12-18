@@ -46,6 +46,7 @@ go_test(
         "//pkg/allocation",
         "//pkg/core",
         "//pkg/model",
+        "//pkg/util/sessionx",
         "//proto/atoms/splitter:splitter_go_proto",
         "//proto/atoms/splitter/private:private_go_proto",
         "//testing/prefab",

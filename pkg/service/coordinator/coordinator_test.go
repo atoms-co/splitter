@@ -24,6 +24,7 @@ import (
 	"go.atoms.co/splitter/pkg/allocation"
 	"go.atoms.co/splitter/pkg/core"
 	"go.atoms.co/splitter/pkg/model"
+	"go.atoms.co/splitter/pkg/util/sessionx"
 )
 
 const (
@@ -886,6 +887,53 @@ func TestCoordinator_RelinquishGrant(t *testing.T) {
 
 		coord.Close()
 		assertx.Closed(t, out)
+	})
+}
+
+func TestCoordinator_ReleasedAfterDisconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+
+		domain, err := model.NewDomain(domainName, model.Unit, time.Now())
+		require.NoError(t, err)
+
+		coord, _ := setup(ctx, t, []model.Domain{domain}, WithFastActivation())
+
+		w := model.NewInstance(location.NewInstance(location.New("centralus", "pod1")), "endpoint1")
+		in := make(chan model.ConsumerMessage, 1)
+		in <- newRegister(w, serviceName, nil, nil)
+		sid := session.NewID()
+		out, err := coord.Connect(ctx, sid, location.NewInstance(location.New("centralus", "splitter1")), in)
+		require.NoError(t, err)
+		readFn(t, out, isAssign)
+
+		w2 := model.NewInstance(location.NewInstance(location.New("centralus", "pod2")), "endpoint2")
+		in2 := make(chan model.ConsumerMessage, 1)
+		in2 <- newRegister(w2, serviceName, nil, nil)
+		out2, err := coord.Connect(ctx, session.NewID(), location.NewInstance(location.New("centralus", "splitter1")), in2)
+		require.NoError(t, err)
+
+		in <- model.NewDeregister()
+		revoke := readFn(t, out, isRevoke)
+		require.Len(t, revoke.Grants(), 1)
+		assign := readFn(t, out2, isAssign)
+		assert.Equal(t, model.AllocatedGrantState, assign.Grants()[0].State())
+
+		// The session disconnects before the coordinator processes the consumer's release.
+		close(in)
+		assertx.Closed(t, out)
+		synctest.Wait()
+
+		start := time.Now()
+		coord.(*coordinator).messages <- &sessionx.Message[model.ConsumerMessage]{Sid: sid, Instance: w, Msg: model.NewReleased(revoke.Grants()...)}
+
+		promote := readFn(t, out2, isPromote)
+		require.Len(t, promote.Grants(), 1)
+		assert.Equal(t, assign.Grants()[0].ID(), promote.Grants()[0].ID())
+		assert.Less(t, time.Since(start), time.Second, "promoted on release, not on lease expiry")
+
+		coord.Close()
+		assertx.Closed(t, out2)
 	})
 }
 

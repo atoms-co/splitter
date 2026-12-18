@@ -643,6 +643,10 @@ steady:
 
 			s, ok := c.consumers[msg.Instance.ID()]
 			if !ok || msg.Sid != s.connection.Sid() {
+				if c.handleStaleReleased(ctx, msg) {
+					broadcast = true
+					break
+				}
 				log.Infof(ctx, "Ignoring stale message from consumer session %v: %v", msg.Sid, msg)
 				break
 			}
@@ -1065,13 +1069,42 @@ func (c *coordinator) handleRevoke(ctx context.Context, s *consumerSession, revo
 func (c *coordinator) handleReleased(ctx context.Context, s *consumerSession, released model.ReleasedMessage) {
 	log.Info(log.NewContext(ctx, log.Stringer("consumer", s), log.Stringer("released", released), log.Int("grants", len(released.Grants()))), "Received released")
 
-	now := time.Now()
-
 	// (1) Release relinquished grants. Check deregister status
 
+	promoted := c.release(ctx, s.consumer.ID(), s, released.Grants())
+
+	if s.draining && c.alloc.Assigned(s.consumer.ID()).IsEmpty() {
+		c.disconnect(ctx, "complete deregister", s)
+		c.alloc.Remove(s.consumer.ID())
+	}
+
+	// (2) Promote grants, if any
+
+	c.promote(ctx, promoted...)
+	c.broadcast(ctx)
+}
+
+// handleStaleReleased releases grants relinquished by a consumer session that has since disconnected,
+// so they don't wait for their lease to expire. Returns false if msg is not a Released message.
+func (c *coordinator) handleStaleReleased(ctx context.Context, msg *sessionx.Message[model.ConsumerMessage]) bool {
+	cm, ok := msg.Msg.ClientMessage()
+	if !ok || !cm.IsReleased() {
+		return false
+	}
+	released, _ := cm.Released()
+	log.Info(log.NewContext(ctx, log.String("sid", string(msg.Sid)), log.Stringer("instance", msg.Instance), log.Int("grants", len(released.Grants()))), "Received released from disconnected consumer session")
+
+	c.promote(ctx, c.release(ctx, msg.Instance.ID(), nil, released.Grants())...)
+	return true
+}
+
+// release releases the given grants of the worker and returns the grants promoted in their place.
+func (c *coordinator) release(ctx context.Context, worker model.InstanceID, s *consumerSession, grants []model.Grant) []Grant {
+	now := time.Now()
+
 	var promoted []Grant
-	for _, g := range released.Grants() {
-		grant, err := fromGrant(s.consumer)(g)
+	for _, g := range grants {
+		grant, err := fromWorkerGrant(worker)(g)
 		if err != nil {
 			log.Errorf(ctx, "Internal: invalid grant %v: %v", g, err)
 			continue
@@ -1085,16 +1118,7 @@ func (c *coordinator) handleReleased(ctx context.Context, s *consumerSession, re
 			promoted = append(promoted, promo)
 		}
 	}
-
-	if s.draining && c.alloc.Assigned(s.consumer.ID()).IsEmpty() {
-		c.disconnect(ctx, "complete deregister", s)
-		c.alloc.Remove(s.consumer.ID())
-	}
-
-	// (2) Promote grants, if any
-
-	c.promote(ctx, promoted...)
-	c.broadcast(ctx)
+	return promoted
 }
 
 func (c *coordinator) handleUpdate(ctx context.Context, s *consumerSession, update model.UpdateMessage) {
