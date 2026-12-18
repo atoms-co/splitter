@@ -1504,8 +1504,13 @@ func (c *coordinator) mustSend(ctx context.Context, s *consumerSession, message 
 	if s == nil {
 		return false // already disconnected
 	}
+	closed := s.connection.IsClosed()
 	if !s.TrySend(ctx, message) {
-		c.disconnect(ctx, "stuck", s)
+		reason := "stuck"
+		if closed {
+			reason = "connection closed" // the peer went away; the consumer was not slow
+		}
+		c.disconnect(ctx, reason, s)
 		return false
 	}
 	return true
